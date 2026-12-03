@@ -118,6 +118,11 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
         Every answer gets the same token cap, thinking included, whatever the config's speed. An answer cut off at the
         cap scores 0. Each model page shows the cap its run used.
       </li>
+      <li>
+        <strong>LiveBench lite</strong> is a fixed sample of 50 of those questions, 10 from each category, the same for
+        every config. It runs in under an hour where the full set takes a day or more, so it gives a rough score: one
+        question is worth 2 points, and the error bar is wide.
+      </li>
       <li>Speed is measured separately, with the chat benchmark above.</li>
       <li>
         v1's questions are from 2024 and may be in newer models' training data. Compare setups of one model with each

@@ -20,7 +20,9 @@ class Benchmark:
 
 BENCHMARKS: list[Benchmark] = [
     # LiveBench v1's 2024-11-25 release without coding (lab.evals.drivers.livebench), one attempt per question.
-    Benchmark("livebench", "LiveBench v1 (2024-11-25)", "quick", 872, "mean score"),
+    # Quick is a fixed 10-per-category sample that fits in an hour; deep is the whole set, a day or more.
+    Benchmark("livebench-lite", "LiveBench v1 lite (50 questions)", "quick", 50, "mean score"),
+    Benchmark("livebench", "LiveBench v1 (2024-11-25)", "deep", 872, "mean score"),
 ]
 
 BY_KEY = {b.key: b for b in BENCHMARKS}

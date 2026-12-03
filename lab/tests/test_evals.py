@@ -213,10 +213,13 @@ def test_a_tier_is_published_whole_or_not_at_all(speed_bundle, tmp_path, registe
     assert "--benchmarks other" in str(e.value)
 
 
-def test_eval_on_a_tier_with_no_benchmarks_fails_with_a_reason():
+def test_eval_on_a_tier_with_no_benchmarks_fails_with_a_reason(monkeypatch):
     from typer.testing import CliRunner
 
     from lab import cli
+    from lab.evals import registry
+
+    monkeypatch.setattr(registry, "BENCHMARKS", [b for b in registry.BENCHMARKS if b.tier != "deep"])
 
     result = CliRunner().invoke(cli.app, ["eval", "m/c", "--tier", "deep"])
     assert result.exit_code == 1 and "no benchmarks registered for the deep tier" in result.output

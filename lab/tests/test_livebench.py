@@ -74,3 +74,13 @@ def test_an_answer_that_trips_the_grader_scores_zero_and_says_why(livebench, tas
     t = next(t for t in tasks if t.answer in SYMPY_CANNOT_CONFIRM)
     out = livebench.grade(t, f"\\boxed{{{t.answer}}}")
     assert out.score == 0.0 and "OPENAI_API_KEY" in out.detail["eval_error"]
+
+
+def test_lite_sample_is_pinned_and_a_subset_of_the_full_pin():
+    from lab.evals.drivers.base import load_pin
+    from lab.evals.registry import BY_KEY
+
+    pin = load_pin("livebench-lite")
+    full = set(load_pin("livebench")["task_ids"])
+    assert len(pin["task_ids"]) == BY_KEY["livebench-lite"].n == 50
+    assert set(pin["task_ids"]) <= full

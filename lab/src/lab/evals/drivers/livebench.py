@@ -13,6 +13,7 @@ an eval_error and scores the answer 0: a run counts those in `eval_grader_errors
 
 import json
 import os
+import random
 import subprocess
 import threading
 from pathlib import Path
@@ -77,3 +78,23 @@ class LiveBench:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
             )
         return self._bridge
+
+
+class LiveBenchLite(LiveBench):
+    """A fixed sample of the full set: the same number of questions from each category, picked by a seeded
+    shuffle. It answers in under an hour what the full set takes a day or more for, at a wider error bar."""
+
+    key = "livebench-lite"
+    PER_CATEGORY = 10
+
+    def subset(self) -> Subset:
+        full = super().subset()
+        by_category: dict[str, list[Task]] = {}
+        for t in full.tasks:
+            by_category.setdefault(t.meta["category"], []).append(t)
+        tasks = []
+        for category in sorted(by_category):
+            picks = sorted(by_category[category], key=lambda t: t.id)
+            random.Random(f"livebench-lite:{category}").shuffle(picks)
+            tasks += picks[: self.PER_CATEGORY]
+        return Subset(name=f"{full.name}-lite", tasks=tasks, source={**full.source, "per_category": self.PER_CATEGORY})

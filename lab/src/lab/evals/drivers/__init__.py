@@ -10,4 +10,8 @@ def get_driver(key: str) -> Driver:
         from lab.evals.drivers.livebench import LiveBench
 
         return LiveBench()
+    if key == "livebench-lite":
+        from lab.evals.drivers.livebench import LiveBenchLite
+
+        return LiveBenchLite()
     raise NotImplementedError(f"benchmark {key!r} has no driver yet")
