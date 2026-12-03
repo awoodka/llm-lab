@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import sys
 import time
+from enum import Enum
 from pathlib import Path
 
 import httpx
@@ -53,6 +54,45 @@ def _check_power() -> None:
 @app.callback()
 def _startup() -> None:
     hosted.recover_paused_hosted()
+
+
+def _refuse_in_lab_mode() -> None:
+    if mode := hosted.lab_mode():
+        _fail(f"chat is off in lab mode ({mode['reason']}, since {mode['since']}); run `lab mode hosting` to bring it back")
+
+
+# -- mode --------------------------------------------------------------------
+
+
+class Mode(str, Enum):
+    hosting = "hosting"
+    lab = "lab"
+
+
+MODE_REASON_MAX = 80  # the site's limit too (web/src/contract.ts)
+
+
+@app.command("mode")
+def mode_cmd(
+    to: Mode | None = typer.Argument(None, help="Switch to this mode; omit to show the current one"),
+    reason: str | None = typer.Option(None, help="Lab mode: why chat is off, shown on the site (e.g. training)"),
+) -> None:
+    """Hosting serves chat. Lab keeps chat off, through jobs, crashes and reboots, until `lab mode hosting`."""
+    if to is Mode.lab:
+        reason = " ".join((reason or "").split())
+        if not reason or len(reason) > MODE_REASON_MAX:
+            _fail(f"lab mode needs --reason, 1 to {MODE_REASON_MAX} characters; the site shows it as \"Chat is off: <reason>\"")
+        mode = hosted.enter_lab_mode(reason)
+        typer.echo(f"lab mode: {mode['reason']} (since {mode['since']}); chat is off until `lab mode hosting`")
+    elif to is Mode.hosting:
+        try:
+            typer.echo(hosted.enter_hosting_mode())
+        except RuntimeError as e:
+            _fail(str(e))
+    elif mode := hosted.lab_mode():
+        typer.echo(f"lab: {mode['reason']} (since {mode['since']}); chat {'is running anyway' if hosted.hosted_active() else 'is off'}")
+    else:
+        typer.echo(f"hosting: chat {'is running' if hosted.hosted_active() else 'is not running'}")
 
 
 # -- gpu ---------------------------------------------------------------------
@@ -487,6 +527,7 @@ def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
 @app.command()
 def promote(ref: str) -> None:
     """Make a config the always-on hosted model. If it never becomes healthy, the previous one comes back."""
+    _refuse_in_lab_mode()
     model, cfg = catalog.load_config(ref)
     engine = get_engine(model.engine, cfg)
     argv = engine.server_argv(model, cfg, host="127.0.0.1", port=HOSTED_PORT)
@@ -518,11 +559,13 @@ def promote(ref: str) -> None:
 
 @hosted_app.command("status")
 def hosted_status() -> None:
-    typer.echo(json.dumps({"active": hosted.hosted_active(), "state": hosted.hosted_state(), "lock": read_holder()}, indent=2))
+    typer.echo(json.dumps({"active": hosted.hosted_active(), "state": hosted.hosted_state(), "lock": read_holder(),
+                           "lab_mode": hosted.lab_mode()}, indent=2))
 
 
 @hosted_app.command("start")
 def hosted_start() -> None:
+    _refuse_in_lab_mode()
     if not hosted.start_hosted(wait_health=True):
         _fail("failed to start or not healthy")
 
@@ -536,6 +579,9 @@ def hosted_stop() -> None:
 def hosted_recover() -> None:
     """Restart the hosted model if the GPU job that paused it died without putting it back.
 
-    A timer runs this, so a crashed benchmark never leaves chat down until someone notices.
+    A timer runs this, so a crashed benchmark never leaves chat down until someone notices. In lab mode it leaves
+    chat off and repeats the lab-mode report, in case the site missed it.
     """
     typer.echo("restarted the hosted model" if hosted.recover_paused_hosted() else "nothing to recover")
+    if mode := hosted.lab_mode():
+        hosted.report_lab_mode(mode)

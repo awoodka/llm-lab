@@ -7,7 +7,7 @@ const NOW = Date.parse('2026-09-15T12:00:00.000Z');
 
 function pause(ageMs: number, overrides: Partial<NonNullable<PauseRow>> = {}): PauseRow {
   return {
-    paused: 1, reason: 'bench', ref: 'gemma-3-4b-it-w4a16/default', since: new Date(NOW - ageMs).toISOString(),
+    paused: 1, reason: 'bench', ref: 'gemma-3-4b-it-w4a16/default', note: null, since: new Date(NOW - ageMs).toISOString(),
     model_slug: 'gemma-3-4b-it-w4a16', model_name: 'Gemma 3 4B IT W4A16', ...overrides,
   };
 }
@@ -29,6 +29,13 @@ test('an offline model is explained by a fresh pause report, and only a fresh on
 test('a paused model that was never published is named by its slug', () => {
   const v = hostingView('offline', HOSTED, pause(1000, { reason: 'serve', ref: 'qwen3-30b-a3b-w4a16/32k', model_slug: null, model_name: null }), NOW);
   assert.ok(v.state === 'paused' && v.reason === 'serve' && v.model.name === 'qwen3-30b-a3b-w4a16' && v.model.slug === null);
+});
+
+test('lab mode explains an offline model for as long as it lasts, and a model that answers still wins', () => {
+  const lab = pause(30 * 24 * 60 * 60 * 1000, { reason: 'lab', ref: null, note: 'training', model_slug: null, model_name: null });
+  assert.deepEqual(hostingView('offline', HOSTED, lab, NOW), { state: 'lab', hosted: HOSTED, note: 'training' });
+  assert.equal(hostingView('up', HOSTED, lab, NOW).state, 'online');
+  assert.equal(hostingView('offline', HOSTED, { ...lab!, paused: 0 }, NOW).state, 'offline');
 });
 
 function fakeFetch(answer: number | 'error', counter: { calls: number }) {

@@ -158,9 +158,12 @@ export const HostedBody = z.object({
 });
 
 /** Mirror of lab/src/lab/publish.py put_pause(): benchmarks, evals and `lab serve` pause the hosted model;
- * `starting` reports a model that is loading (vLLM takes minutes to boot). */
+ * `starting` reports a model that is loading (vLLM takes minutes to boot); `lab` is `lab mode lab`, with the
+ * operator's reason as `note`. */
 export const PauseBody = z.object({
   paused: z.boolean(),
-  reason: z.enum(['bench', 'serve', 'evals', 'starting']).nullable(),
+  reason: z.enum(['bench', 'serve', 'evals', 'starting', 'lab']).nullable(),
   ref: z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/).nullable(),
+  /** Same limit as MODE_REASON_MAX in lab/src/lab/cli.py. */
+  note: z.string().trim().min(1).max(80).nullish(),
 });

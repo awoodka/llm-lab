@@ -37,7 +37,7 @@ Every model runs on vLLM, configured for a single user.
 | 2 | Remove llama.cpp and the old benchmarks | Done on `rework/integration`. Lab and web tests pass. |
 | 3 | LiveBench v1 with a fixed cap | In progress. The driver, the grader environment, the fixed cap and the question pin are in place on `rework/integration`. Calibration and the comparison runs are not done. |
 | 4 | A generic single-user vLLM launcher with LoRA support | Built on `rework/integration`, not run. A config without a `launcher` renders a plain `vllm serve` from the pinned venv: 4 slots by default, because Open WebUI sends background requests (titles, tags) beside the chat, and LoRA adapters served under their own ids. The comparison arms are catalog configs: `qwen3.8-27b-w4a16-autoround/64k-nospec` (the launcher's `SPEC=off`) and `qwen3.8-27b-w4a16-autoround/64k-dflash2`. |
-| 5 | Lab mode | Not started. Switching the chat off persists until it is switched back on. The site shows the reason, for example "training". |
+| 5 | Lab mode | Built on `rework/integration`, tested with lab and web tests only. Not yet run on the host or deployed. `lab mode lab --reason <text>` turns chat off until `lab mode hosting`, through jobs, the recover timer and reboots. The site shows "Chat is off: <reason>" and never treats it as stale. README "Workflow" has the details. |
 
 ### Step 3 in order
 

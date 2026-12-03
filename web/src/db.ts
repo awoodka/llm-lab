@@ -17,9 +17,22 @@ export function openDb(path = process.env.DB_PATH ?? 'data/lab.db'): Db {
 /** schema.sql only creates missing tables, so existing databases need their new columns added here. */
 export function migrate(db: Db): void {
   const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (user_version >= 2) return;
+  if (user_version < 2) migrateV2(db);
+  if (user_version < 3) {
+    tx(db, () => {
+      if (!columns(db, 'hosted_pause').has('note')) db.exec('ALTER TABLE hosted_pause ADD COLUMN note TEXT');
+      db.exec('PRAGMA user_version = 3');
+    });
+  }
+}
+
+function columns(db: Db, table: string): Set<string> {
+  return new Set((db.prepare(`PRAGMA table_info('${table}')`).all() as { name: string }[]).map((c) => c.name));
+}
+
+function migrateV2(db: Db): void {
   tx(db, () => {
-    const have = new Set((db.prepare("PRAGMA table_info('eval_results')").all() as { name: string }[]).map((c) => c.name));
+    const have = columns(db, 'eval_results');
     const v2Columns: [string, string][] = [
       ['harness', 'TEXT'],
       ['harness_version', 'TEXT'],

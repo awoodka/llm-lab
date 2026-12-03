@@ -133,12 +133,14 @@ CREATE TABLE IF NOT EXISTS hosted (
   chat_url TEXT -- unused: the chat link is site configuration (CHAT_URL)
 );
 
--- Why the hosted model is down: `lab` reports when a benchmark or `lab serve` pauses it, and when that ends.
+-- Why the hosted model is down: `lab` reports when a benchmark or `lab serve` pauses it, and when that ends,
+-- and when `lab mode lab` turns chat off (reason 'lab', the operator's reason in note).
 CREATE TABLE IF NOT EXISTS hosted_pause (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   paused INTEGER NOT NULL,
   reason TEXT,
   ref TEXT,
+  note TEXT,
   since TEXT NOT NULL
 );
 

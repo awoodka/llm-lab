@@ -1,7 +1,10 @@
-"""The always-on hosted model (systemd user unit) and the pause/resume flow around GPU jobs.
+"""The always-on hosted model (systemd user unit), the pause/resume flow around GPU jobs, and the two modes.
 
 Order matters: the hosted unit's ExecStartPre refuses to start while gpu.lock is held,
 so the hosted model is restarted only *after* the lock is released.
+
+Hosting mode is the default. Lab mode (paths.LAB_MODE exists) keeps chat off across jobs, crashes and reboots:
+nothing in the lab starts the hosted model again until `lab mode hosting`.
 """
 
 import json
@@ -16,7 +19,7 @@ import httpx
 import pynvml
 
 from lab import paths
-from lab.gpu.lock import gpu_lock, is_locked
+from lab.gpu.lock import LockBusy, gpu_lock, is_locked, read_holder
 from lab.gpu.power import check_power_limit
 
 UNIT = "lab-hosted.service"
@@ -144,6 +147,58 @@ def report_starting(ref: str | None = None) -> None:
         pass
 
 
+def lab_mode() -> dict | None:
+    """`{"mode": "lab", "reason", "since"}` while in lab mode, None while hosting."""
+    try:
+        return json.loads(paths.LAB_MODE.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError):
+        # Fail closed: restarting chat under a running training job could take its VRAM.
+        return {"mode": "lab", "reason": "mode file unreadable", "since": None}
+
+
+def report_lab_mode(mode: dict) -> None:
+    """Tell the site chat is off on purpose. Unlike a job's pause, the site never treats this one as stale."""
+    try:
+        from lab.publish import put_pause
+
+        put_pause(True, "lab", None, note=mode["reason"])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def enter_lab_mode(reason: str) -> dict:
+    """Stop chat until `lab mode hosting`. Running it again only updates the reason."""
+    mode = {"mode": "lab", "reason": reason, "since": (lab_mode() or {}).get("since") or time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    paths.LAB_MODE.parent.mkdir(parents=True, exist_ok=True)
+    # Before stopping chat, so a job finishing or the recover timer can't start it again in between.
+    paths.LAB_MODE.write_text(json.dumps(mode))
+    _systemctl("disable", UNIT)  # so a reboot doesn't bring chat back either
+    if hosted_active():
+        stop_hosted()
+    report_lab_mode(mode)
+    return mode
+
+
+def enter_hosting_mode() -> str:
+    """Leave lab mode and start chat. Refuses while a job holds the GPU, since the unit can't start until it ends."""
+    if is_locked():
+        raise LockBusy(f"GPU is in use by {read_holder() or 'an unknown holder'}; run `lab mode hosting` again once it ends")
+    paths.LAB_MODE.unlink(missing_ok=True)
+    if hosted_state() is None:
+        _report_pause(False)
+        return "hosting mode; no model is promoted yet (`lab promote <ref>`)"
+    _systemctl("enable", UNIT)
+    if hosted_active():
+        _report_pause(False)
+        return "hosting mode; chat is already running"
+    if not start_hosted(wait_health=False):
+        raise RuntimeError(f"left lab mode, but {UNIT} failed to start (see: journalctl --user -u {UNIT})")
+    report_starting()
+    return "hosting mode; chat is starting"
+
+
 def recover_paused_hosted() -> bool:
     """If a GPU job died without resuming the hosted model, resume it. Returns True if it acted."""
     try:
@@ -153,6 +208,8 @@ def recover_paused_hosted() -> bool:
     if _pid_alive(info.get("pid", -1)) or is_locked():
         return False
     PAUSED_BY.unlink(missing_ok=True)
+    if lab_mode():
+        return False
     if not hosted_active():
         print(f"recovering: restarting hosted model paused by dead job {info}", file=sys.stderr)
         if start_hosted(wait_health=False):
@@ -182,7 +239,10 @@ def exclusive_gpu(purpose: str, wait: bool = False, keep_paused: bool = False, c
             yield
     finally:
         if was_active:
-            if not keep_paused and start_hosted(wait_health=False):
+            if mode := lab_mode():
+                # Lab mode began during the job: chat stays off, and this job's own pause report must not stand.
+                report_lab_mode(mode)
+            elif not keep_paused and start_hosted(wait_health=False):
                 print("resuming hosted model…", file=sys.stderr)
                 report_starting()
             else:
