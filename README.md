@@ -13,28 +13,16 @@ A **model** is a base model plus a quant (two quants of Qwen3.8 27B are differen
 of runtime settings for a model (context, KV-cache pool, speculative decoding and so on), referenced as
 `<model>/<config>`. A **run** is one benchmark or eval sitting; it stays local until you publish it.
 
-## Current work: steering how Qwen3.8 thinks
+## Current work: what the vLLM stack buys on this card
 
-The hosted Qwen3.8 27B thinks at great length. In its published quick tier
-([run page](https://localinference.alexwoodka.com/runs/83638382-55b5-460b-a309-e80986a75c7d)), 73 answers ran out of
-their 5-minute allowance mid-thought and scored as wrong, while nearly every answer that finished was right. The
-[thinking-levers fork](https://github.com/awoodka/qwen38-27b-rtx3090) of the serving stack adds two opt-in ways to
-steer that thinking, and this lab measures them:
+The lab is being reworked around one engine and one benchmark. Every model runs on vLLM, set up for a single user,
+and quality is measured with LiveBench v1, which runs locally against the model's own server. The first comparison is
+a plain W4A16 quant of Qwen3.8 27B, then the same quant with DFlash2, then the hosted fast variant: speed from
+`lab bench`, quality from `lab eval`, plotted against each other. [docs/plan.md](docs/plan.md) has the decisions,
+the steps and their status.
 
-- **A focused reasoning prompt:** a chat-template level that keeps the model's deepest setting but asks it to check
-  each step once and stop reopening settled work.
-- **A reflection-marker penalty:** a vLLM patch that pushes down words like "Wait" and "Hmm", only while the model is
-  thinking, and works under speculative decoding.
-
-The lab gained what the work needed: it keeps each answer's thinking and counts it (`lab runs thinking`,
-`lab runs markers`), and it runs a config from its own pinned checkout of the stack beside the hosted one.
-
-So far, from server-level tests rather than evals:
-- With both levers off, the fork runs upstream's exact command at upstream's speed, and neither lever slows decoding.
-- The penalty removes the words it targets at any strength, but only as an outright ban does it shorten the
-  thinking, by roughly a quarter on hard prompts, with fewer answers cut off. Milder settings just trade "Wait" for
-  "Actually" or "Maybe".
-- The focused prompt alone didn't change how long the model thinks.
+Until LiveBench lands, `lab eval` has no benchmarks registered. The earlier thinking-levers work lives on in the
+[fork](https://github.com/awoodka/qwen38-27b-rtx3090) and in `lab runs thinking` and `lab runs markers`.
 
 ## Workflow
 
@@ -51,7 +39,7 @@ uv run lab serve qwen3.8-27b-w4a16-autoround-fast/32k --host 0.0.0.0
 
 # benchmark and score → inspect → publish
 uv run lab bench qwen3.8-27b-w4a16-autoround-fast/32k
-uv run lab eval qwen3.8-27b-w4a16-autoround-fast/32k --tier quick
+uv run lab eval qwen3.8-27b-w4a16-autoround-fast/32k --tier quick     # once LiveBench is registered
 uv run lab runs ls --unpublished
 uv run lab publish <run-dir-name-or-id>
 
@@ -89,7 +77,7 @@ The engine is vLLM, through a **pinned clone of
 [syv-ai/qwen38-27b-rtx3090](https://github.com/syv-ai/qwen38-27b-rtx3090)**: patched vLLM 0.28.0 with a W4A16
 AutoRound checkpoint and a DFlash2 draft model, which serves Qwen3.8 27B at 146 t/s of chat generation. Its fork,
 **[awoodka/qwen38-27b-rtx3090](https://github.com/awoodka/qwen38-27b-rtx3090)**, adds opt-in levers that steer how
-Qwen3.8 spends its thinking, measured with this lab ([current work](#current-work-steering-how-qwen38-thinks)).
+Qwen3.8 spends its thinking.
 
 ```
 ~/qwen-serving -> ~/qwen-serving-bae2023      the pin; an upgrade is a NEW clone, venv and config slug, then a symlink flip
@@ -140,16 +128,11 @@ uv run lab eval <ref> --resume <run> --stop-at 07:30                # tiers can 
 ```
 
 - Each config is scored exactly as it serves chat, thinking included, against its own server.
-- **A thinking allowance, not a stopwatch:** each task gets the tokens the config could generate in 5 minutes at its
-  own published speed, after reading the prompt. Thinking counts against it, and an answer that doesn't finish is
-  wrong, so speed buys reasoning. The allowance proxy (`lab/src/lab/evals/proxy.py`) is the only place request size
-  is set; it counts every prompt with the server's own tokenizer and checks each answer against the server's usage.
-- **Pinned subsets:** `lab eval-pin <key>` writes the task ids a benchmark is pinned to into `lab/subsets/`, so
-  every run answers the same questions.
-- A tier is scored as one run; `lab publish` refuses partial tiers and `--limit` smoke tests.
-
-The site's [methodology page](https://localinference.alexwoodka.com/methodology) is the full account: the allowance
-formula, the score, the error bars, and what the numbers don't show.
+- The proxy (`lab/src/lab/evals/proxy.py`) is the only place request size is set. It counts every prompt with the
+  server's own tokenizer and checks each answer against the server's usage.
+- A tier is scored as one run. `lab publish` refuses partial tiers and `--limit` smoke tests.
+- **Being replaced:** the per-task allowance (the tokens a config could generate in 5 minutes at its own speed) gives
+  way to one fixed token cap for every config, chosen once by a calibration run ([docs/plan.md](docs/plan.md)).
 
 ### How a run spent its thinking
 
@@ -182,7 +165,7 @@ sudo tailscale set --operator="$USER"                         # lets you run `ta
 tailscale serve --bg --https=8443 http://127.0.0.1:8080       # the hosted model, for the chat and the status probe
 cp ../web/deploy/local.env.example ../web/deploy/local.env    # how push.sh reaches the web host; edit it
 ```
-Cap the GPU's power at boot on the machine that owns the card, as root (`nvidia-smi -pm 1 && nvidia-smi -pl 250`,
+Cap the GPU's power at boot on the machine that owns the card, as root (`nvidia-smi -pm 1 && nvidia-smi -pl 300`,
 for example from a oneshot unit), or set `LAB_MAX_POWER_W` to the limit you run: GPU work refuses to start above it.
 `lab promote` writes the hosted model's user unit. Then put the site's publishing address and token in
 `lab/settings.yaml` (gitignored, mode 600):
