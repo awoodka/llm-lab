@@ -1,6 +1,6 @@
 import type { Db } from './db.ts';
-import { allowance, binomialStderr, score } from './scoring.ts';
-import type { BenchScore, Score, SpeedPoint } from './scoring.ts';
+import { binomialStderr, score } from './scoring.ts';
+import type { BenchScore, Score } from './scoring.ts';
 import type { HostedRow, PauseRow } from './status.ts';
 
 type Row = Record<string, any>;
@@ -49,6 +49,8 @@ export type RunSummary = {
   engine_version: string | null;
   commit_sha: string | null;
   driver: string;
+  /** The answer cap an evals run recorded (raw.cap), thinking included. */
+  cap_tokens: number | null;
   metrics: MetricRow[];
   evals: EvalRow[];
   telemetry: Record<string, number>[];
@@ -89,6 +91,7 @@ export type ModelView = {
 
 const RUN_SQL = `
   SELECT r.id, r.kind, r.tier, r.started_at, r.duration_s, r.throttled, r.cli_args, r.lab_version, r.telemetry_json,
+         json_extract(r.raw_json, '$.cap.cap_tokens') AS cap_tokens,
          e.engine, e.version AS engine_version, e.commit_sha, h.driver
   FROM runs r
   JOIN engine_builds e ON e.id = r.engine_build_id
@@ -107,7 +110,7 @@ function toRun(db: Db, r: Row, withTelemetry: boolean): RunSummary {
   return {
     id: r.id, kind: r.kind, tier: r.tier, started_at: r.started_at, duration_s: r.duration_s, throttled: !!r.throttled,
     cli_args: r.cli_args, lab_version: r.lab_version, engine: r.engine, engine_version: r.engine_version,
-    commit_sha: r.commit_sha, driver: r.driver, metrics, evals,
+    commit_sha: r.commit_sha, driver: r.driver, cap_tokens: r.cap_tokens ?? null, metrics, evals,
     telemetry: withTelemetry ? JSON.parse(r.telemetry_json) : [],
   };
 }
@@ -243,9 +246,6 @@ export function chatHeadline(cfg: ConfigView): ChatHeadline {
 }
 
 // -- capability scoring --------------------------------------------------------------------
-/** An 8,000-token prompt under the 5-minute quick-tier limit: the allowance the site shows. */
-export const HEADLINE_PROMPT_TOKENS = 8000;
-export const QUICK_LIMIT_S = 300;
 
 export type ScoredConfig = {
   m: ModelView;
@@ -255,10 +255,7 @@ export type ScoredConfig = {
   score: Score | null;
   /** Chat-benchmark decode t/s under default sampling. */
   speed?: MetricRow;
-  promptSpeed?: MetricRow;
   vram?: MetricRow;
-  allowance: number | null;
-  allowanceCapped: boolean;
   throttled: boolean;
 };
 
@@ -272,18 +269,9 @@ function evalScores(run: RunSummary | null): Record<string, BenchScore> {
   return out;
 }
 
-/** Generation speed by depth for the allowance: the chat benchmark's default-sampling decode speed. */
-function speedPoints(cfg: ConfigView): SpeedPoint[] {
-  return (cfg.chat?.metrics ?? [])
-    .filter((m) => m.key === 'decode_tps' && m.method === 'http-sampled')
-    .map((m) => ({ depth: m.depth, tps: m.value }));
-}
-
 /**
- * Every config with capability results, scored and ranked.
- *
- * Quick-tier runs count even when throttled: their allowances were fixed in advance from an earlier
- * speed run. Deep-tier runs are wall-clock limited, so a throttled one is reported but never ranked.
+ * Every config with capability results, scored and ranked. A throttled run still counts: every answer
+ * gets the same token cap, so throttling slows a run without changing what it may write.
  */
 export function scoredConfigs(models: ModelView[]): ScoredConfig[] {
   const out: ScoredConfig[] = [];
@@ -292,26 +280,15 @@ export function scoredConfigs(models: ModelView[]): ScoredConfig[] {
       const quickRun = cfg.evalsQuick;
       const deepRun = cfg.evalsDeep;
       if (!quickRun && !deepRun) continue;
-      const deepUsable = deepRun && !deepRun.throttled ? deepRun : null;
-      const scores = { ...evalScores(quickRun), ...evalScores(deepUsable) };
+      const scores = { ...evalScores(quickRun), ...evalScores(deepRun) };
       const speed = pick(cfg.chat, 'decode_tps', { method: 'http-sampled' });
-      const promptSpeed = pick(cfg.chat, 'prefill_tps', { method: 'http-sampled' });
-      const ctx = Number(cfg.params.ctx ?? 0);
-      const points = speedPoints(cfg);
-      const rawAllowance =
-        promptSpeed && points.length && ctx
-          ? allowance({ pp0: promptSpeed.value, tg: points, ctx, promptTokens: HEADLINE_PROMPT_TOKENS, limitS: QUICK_LIMIT_S })
-          : null;
       out.push({
         m,
         cfg,
         scores,
         score: score(scores),
         speed,
-        promptSpeed,
         vram: pick(cfg.chat, 'vram_peak_mb', { method: 'http' }),
-        allowance: rawAllowance,
-        allowanceCapped: rawAllowance != null && rawAllowance === ctx - HEADLINE_PROMPT_TOKENS,
         throttled: !!(quickRun?.throttled || deepRun?.throttled),
       });
     }

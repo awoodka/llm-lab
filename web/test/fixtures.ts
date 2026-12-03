@@ -130,7 +130,7 @@ export function evalsBundle(overrides: EvalOverrides = {}) {
       lab_version: '0.1.0',
       cli_args: `lab eval ${base.model.slug}/${base.config.slug} --tier ${tier}`,
       throttled: overrides.throttled ?? false,
-      raw: { allowance: { speed_run_id: base.run.id, pp0: 1450, tg: [{ depth: 0, tps: 175.9 }] } },
+      raw: { cap: { cap_tokens: 32768, ctx: 65536 } },
     },
     metrics: Object.keys(scores).map((task) => ({
       key: 'eval_seconds_per_task', method: task, value: 42, unit: 's',

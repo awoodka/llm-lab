@@ -56,7 +56,7 @@ test('the newest run of a tier wins', () => {
   assert.equal(a.value, 0.31);
 });
 
-test('a throttled quick run still counts: its allowances were fixed in advance', () => {
+test('a throttled quick run is still returned', () => {
   const db = openDb(':memory:');
   ingest(db, bundle(), false);
   ingest(db, evalsBundle({ throttled: true }), false);
