@@ -6,9 +6,8 @@ import httpx
 import pytest
 
 from lab import catalog, paths, publish
-from lab.catalog import ConfigSpec, ModelSpec, Params, Source, VllmParams
-from lab.engines.base import Warmup, get_engine
-from lab.engines.llamacpp import LlamaCppDialect
+from lab.catalog import ConfigSpec, ModelSpec, Source, VllmParams
+from lab.engines.base import get_engine
 from lab.engines.vllm import CheckoutMismatch, Vllm, VllmDialect
 
 SHA = "bae2023ffc98753d337d2d2041784a277599a4c4"
@@ -129,29 +128,9 @@ def test_publish_allows_words_that_merely_mention_keys():
     publish.check_no_secrets({"doc": "get_weather(api_key: str) — pass your API key; VLLM_API_KEY is unset"})
 
 
-def test_params_union_picks_the_right_type_both_ways():
-    llama = ConfigSpec.model_validate({"slug": "a", "name": "a", "params": {"ctx": 32768}})
-    vllm = ConfigSpec.model_validate({"slug": "b", "name": "b", "params": {"launcher": "s.sh", "launcher_commit": SHA}})
-    assert type(llama.params) is Params and type(vllm.params) is VllmParams
-    assert type(ConfigSpec(slug="c", name="c").params) is Params
-    with pytest.raises(ValueError):
-        ConfigSpec.model_validate({"slug": "d", "name": "d", "params": {"launcher": "s.sh"}})
-
-
-def test_load_config_refuses_an_engine_params_mismatch(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "CATALOG", tmp_path)
-    catalog.save_model(_model())
-    catalog.save_config(_model().slug, ConfigSpec(slug="wrong", name="w", params=Params()))
-    with pytest.raises(ValueError, match="runs on vllm"):
-        catalog.load_config(f"{_model().slug}/wrong")
-
-
-def test_llamacpp_config_hash_is_unchanged_and_vllm_hashes_its_artifacts():
-    assert catalog.config_hash(*catalog.load_config("qwen3.8-27b-q4_k_m-gguf/64k-q8kv")) == (
-        "3c7251bf69b58420f30b9f7aeb21cb19753a94e7216986aa0e12684a4912b76a"
-    )
+def test_config_hash_is_unchanged_and_hashes_the_artifacts():
     model, cfg = catalog.load_config(REF)
-    assert type(cfg.params) is VllmParams and model.engine == "vllm"
+    assert catalog.config_hash(model, cfg) == "fe91aca6edc81062fb2d45bf5285ad6e57f83df75020cddc1b16805615d6bb76"
     other = model.model_copy(update={"artifacts": {**model.artifacts, "draft": "syvai/other@r"}})
     assert catalog.config_hash(model, cfg) != catalog.config_hash(other, cfg)
 
@@ -171,10 +150,9 @@ def test_build_info_records_the_checkout(checkout):
     assert len(b.extra["patch_series_sha256"]) == 64
 
 
-def test_engines_carry_boot_timeouts_and_cache_busting_extras():
-    llama, vllm = get_engine("llama.cpp"), get_engine("vllm")
-    assert llama.boot_timeout_s < vllm.boot_timeout_s == 1500
-    assert llama.request_extras() == {"cache_prompt": False}
+def test_the_engine_carries_its_boot_timeout_and_cache_busting_extras():
+    vllm = get_engine("vllm")
+    assert vllm.boot_timeout_s == 1500
     assert vllm.request_extras()["cache_salt"] != vllm.request_extras()["cache_salt"]
 
 
@@ -208,10 +186,10 @@ def test_the_prompt_is_counted_in_one_call_that_carries_tools_and_template_kwarg
 def test_each_task_attempt_gets_its_own_cache_scope(tmp_path):
     """vLLM's prefix cache is global: without a per-task salt one task is charged for another's prefill."""
     d = _dialect(tmp_path)
-    assert d.cache_scope("aime#0") == d.cache_scope("aime#0")
-    assert d.cache_scope("aime#0") != d.cache_scope("gpqa#0"), "two tasks must not share a prefix"
-    assert d.cache_scope("aime#0") != d.cache_scope("aime#1"), "a retry starts as cold as its budget claims"
-    assert set(d.cache_scope("aime#0")) == {"cache_salt"}
+    assert d.cache_scope("demo#0") == d.cache_scope("demo#0")
+    assert d.cache_scope("demo#0") != d.cache_scope("other#0"), "two tasks must not share a prefix"
+    assert d.cache_scope("demo#0") != d.cache_scope("demo#1"), "a retry starts as cold as its budget claims"
+    assert set(d.cache_scope("demo#0")) == {"cache_salt"}
 
 
 def test_props_report_the_sampling_without_ever_naming_a_local_path(tmp_path):
@@ -220,7 +198,7 @@ def test_props_report_the_sampling_without_ever_naming_a_local_path(tmp_path):
     card = {"id": REF, "max_model_len": 65536, "root": "/home/alex/qwen-serving/models/Qwen3.8-27B-W4A16-AutoRound-fast"}
 
     with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"data": [card]}))) as client:
-        props = _dialect(tmp_path).props(client, "http://x", Warmup(seconds=1.0, replies=2, tool_calls=True))
+        props = _dialect(tmp_path).props(client, "http://x")
 
     assert props["sampling"] == {"temperature": 1.0, "top_k": 20, "top_p": 0.95}, "only what steers generation"
     assert props["n_ctx"] == 65536 and props["served_model"] == REF
@@ -228,45 +206,13 @@ def test_props_report_the_sampling_without_ever_naming_a_local_path(tmp_path):
     publish.check_no_local_paths({"run": {"raw": {"props": props}}})
 
 
-def test_a_server_that_cannot_call_tools_is_reported_as_such(tmp_path):
-    """A wrong tool-call parser answers with prose, which a tool benchmark would score as a bad model."""
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"choices": [{"message": {"content": "I would call get_weather"}, "finish_reason": "stop"}]})
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        warm = _dialect(tmp_path).warmup(client, "http://x", REF, tools=True)
-    assert warm.tool_calls is False and warm.replies == 2
-
-    def calls(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{"id": "1"}]}, "finish_reason": "tool_calls"}]})
-
-    with httpx.Client(transport=httpx.MockTransport(calls)) as client:
-        assert _dialect(tmp_path).warmup(client, "http://x", REF, tools=True).tool_calls is True
-        assert _dialect(tmp_path).warmup(client, "http://x", REF, tools=False).tool_calls is None
-
-
-@pytest.mark.parametrize(("engine_name", "parallel", "expected"), [
-    ("llama.cpp", 1, {}),
-    ("llama.cpp", 4, {"parallel": 4, "ctx": 4 * 32768}),
-    ("vllm", 1, {}),
-    ("vllm", 4, {"parallel": 4}),
-])  # fmt: skip
-def test_serving_several_requests_at_once_relaunches_only_the_engine_that_needs_it(engine_name, parallel, expected, tmp_path):
-    """llama.cpp splits one KV cache into slots; vLLM already has them, so a parallel eval is the same server."""
-    if engine_name == "llama.cpp":
-        cfg = ConfigSpec(slug="c", name="C", params=Params(ctx=32768))
-        dialect = LlamaCppDialect(served_model="m")
-    else:
-        cfg = _cfg(SHA, ctx=32768, max_seqs=8)
-        dialect = _dialect(tmp_path, ctx=32768, max_seqs=8)
-
-    launch, overrides = dialect.eval_launch(cfg, parallel)
+@pytest.mark.parametrize(("parallel", "expected"), [(1, {}), (4, {"parallel": 4})])
+def test_serving_several_requests_at_once_needs_no_relaunch(parallel, expected, tmp_path):
+    """vLLM already has slots, so a parallel eval runs on the same server."""
+    cfg = _cfg(SHA, ctx=32768, max_seqs=8)
+    launch, overrides = _dialect(tmp_path, ctx=32768, max_seqs=8).eval_launch(cfg, parallel)
     assert overrides == expected
-    assert cfg.params.ctx == 32768, "the catalog's config is never mutated"
-    if engine_name == "vllm":
-        assert launch is cfg, "nothing to relaunch: the eval runs on the config that serves chat"
-    elif parallel > 1:
-        assert launch.params.parallel == parallel and launch.params.ctx == 32768 * parallel
+    assert launch is cfg, "nothing to relaunch: the eval runs on the config that serves chat"
 
 
 def test_more_requests_than_the_config_serves_is_refused(tmp_path):

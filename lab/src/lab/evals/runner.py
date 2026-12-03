@@ -16,7 +16,6 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any
@@ -34,7 +33,6 @@ from lab.evals.drivers import get_driver
 from lab.evals.drivers.base import Subset, Task, check_against_pin
 from lab.evals.proxy import AllowanceProxy
 from lab.evals.registry import Benchmark
-from lab.evals.sandbox import Box, Image, SandboxError
 from lab.evals.session import Attempt, Checkpoint, counted, excluded_tasks, metrics, progress, score
 from lab.gpu.hosted import exclusive_gpu
 from lab.schema import EvalResult, Metric
@@ -95,9 +93,6 @@ class EvalSession:
         self.lock = threading.Lock()
         self.client = httpx.Client(timeout=httpx.Timeout(connect=10.0, read=request_timeout, write=60.0, pool=60.0))
         self.stopping = False
-        #: Running harness containers, by benchmark key, for the sandboxed benchmarks, and their settings.
-        self.boxes: dict[str, Box] = {}
-        self.box_options: dict[str, dict[str, Any]] = {}
 
     def check_deadline(self) -> None:
         if self.deadline is not None and time.monotonic() > self.deadline:
@@ -108,11 +103,8 @@ class EvalSession:
         """One request through the proxy, graded, plus the reply it was graded on.
 
         Infrastructure failures are retried, then excluded. Only `content` is graded: a model's thinking
-        (`reasoning_content` from llama.cpp, `reasoning` from vLLM) is kept for the transcript but never
-        read for an answer.
+        is kept for the transcript but never read for an answer.
         """
-        if bench.key in self.boxes:
-            return self.answer_in_box(bench, task, attempt, self.boxes[bench.key])
         driver = get_driver(bench.key)
         record = Attempt(benchmark=bench.key, task=task.id, attempt=attempt)
         body = {"model": self.model_name, "messages": task.messages, **task.request}
@@ -155,58 +147,6 @@ class EvalSession:
             return record, reply
         raise AssertionError("unreachable")
 
-    def answer_in_box(self, bench: Benchmark, task: Task, attempt: int, box: Box) -> tuple[Attempt, dict[str, Any]]:
-        """One task run by its harness in the sandbox; the lab only carries the conversation.
-
-        A task may take many requests. They share the task's time limit, and one that runs out of it
-        leaves the task unfinished, so it is scored as wrong whatever the harness concluded.
-        """
-        record = Attempt(benchmark=bench.key, task=task.id, attempt=attempt)
-        tag = _task_tag(bench, task, attempt)
-
-        def chat(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-            body = {**body, "model": self.model_name}
-            try:
-                r = self.client.post(f"{self.proxy.base_url}/chat/completions", json=body, headers={"x-lab-task": tag})
-            except httpx.HTTPError as e:
-                return 599, {"error": f"{type(e).__name__}: {e}"}
-            try:
-                return r.status_code, r.json()
-            except json.JSONDecodeError:
-                return 502, {"error": r.text[:500]}
-
-        for tries_left in range(RETRIES, -1, -1):
-            self.proxy.reset_task(tag)
-            started = time.monotonic()
-            try:
-                result = box.run(task.id, attempt, chat, self.box_options.get(bench.key))
-            except SandboxError as e:
-                record.error = str(e)[-2000:]
-                record.seconds += time.monotonic() - started
-                try:
-                    box.restart()
-                except (OSError, SandboxError) as restart_error:
-                    record.error += f"\nrestart failed: {restart_error}"
-                if tries_left:
-                    time.sleep(5)
-                    continue
-                record.excluded = True
-                return record, {}
-            stats = self.proxy.stats.for_task(tag)
-            record.error = None
-            record.seconds += round(time.monotonic() - started, 2)
-            record.extracted = result.get("extracted")
-            record.detail = result.get("detail") or {}
-            record.prompt_tokens = stats.prompt_tokens
-            record.completion_tokens = stats.completion_tokens
-            record.reasoning_tokens = stats.reasoning_tokens if stats.reasoning_reported else None
-            record.allowance = stats.allowance_tokens // stats.requests if stats.requests else 0
-            record.finish_reason = "length" if stats.length_stops else "stop"
-            record.passed = bool(result.get("passed")) and not stats.length_stops
-            record.detail["requests"] = stats.requests
-            return record, {"transcript": result.get("transcript") or []}
-        raise AssertionError("unreachable")
-
     def run_benchmark(self, bench: Benchmark, subset: Subset, attempts: int, parallel: int, transcripts) -> None:
         jobs = [
             (task, attempt)
@@ -217,8 +157,6 @@ class EvalSession:
         excluded = excluded_tasks(self.checkpoint.for_benchmark(bench.key))
         if not jobs:
             return
-        if bench.key in self.boxes:
-            parallel = 1  # one harness container answers one task at a time
 
         def work(job: tuple[Task, int]) -> None:
             task, attempt = job
@@ -267,7 +205,7 @@ def run_evals(
     benches = _benchmarks(benchmark_keys, tier, prior)
     deadline = parse_stop_at(stop_at)
 
-    # Everything that can fail without the GPU fails here: datasets, pins, harness images, and the sizing.
+    # Everything that can fail without the GPU fails here: datasets, pins, and the sizing.
     subsets: dict[str, Subset] = {}
     for bench in benches:
         driver = get_driver(bench.key)
@@ -277,11 +215,10 @@ def run_evals(
             subset = Subset(name=f"{subset.name}[:{limit}]", tasks=subset.tasks[:limit], source=subset.source)
         subsets[bench.key] = subset
     allowance = _allowance_for(model, cfg, tier, published_speed_only, prior)
-    images: dict[str, Image] = {b.key: get_driver(b.key).image() for b in benches if getattr(get_driver(b.key), "sandboxed", False)}
 
     rd, bundle, resumed = _open_run(ref, model, cfg, tier, cli_args, resume)
     engine = get_engine(model.engine, cfg)
-    _hold_run_to_its_start(rd, bundle, engine, benches, allowance, images, resumed)
+    _hold_run_to_its_start(rd, bundle, engine, benches, allowance, resumed)
     ctx = _ctx(rd, bundle, time.monotonic())
     dialect = engine.dialect(model, cfg)
     try:
@@ -307,27 +244,16 @@ def run_evals(
                 # A short-lived client for the engine's own questions; harness traffic goes through the proxy.
                 with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=60.0)) as probe:
                     # Before the clock matters: the first request of a fresh server pays one-off costs.
-                    wants_tools = any(b.key == "bfcl" for b in benches)
-                    warm = dialect.warmup(probe, base_url, f"{model.slug}/{cfg.slug}", tools=wants_tools)
-                    if wants_tools and warm.tool_calls is False:
-                        raise EvalError(
-                            "the server answered a tool request without a tool call, so a tool benchmark would "
-                            "score this model as unable to use tools. Check the launcher's tool-call parser.")
-                    props = dialect.props(probe, base_url, warm)
+                    warm = dialect.warmup(probe, base_url, f"{model.slug}/{cfg.slug}")
+                    props = dialect.props(probe, base_url)
                 if props.get("error"):
                     raise EvalError(
                         f"the server did not report how it is set up ({props['error']}); a run has to record how it "
                         "sampled and which tool mode it used, so this would publish a number nobody can trace")
                 attempts_note = None
-                with ExitStack() as stack:
-                    proxy = stack.enter_context(
-                        AllowanceProxy(base_url, allowance, dialect=dialect, log_path=rd.logs / "requests.jsonl"))
+                with AllowanceProxy(base_url, allowance, dialect=dialect, log_path=rd.logs / "requests.jsonl") as proxy:
                     limit_s = allowance.limit_s or DEEP_LIMIT_S
                     sess = EvalSession(proxy, checkpoint, f"{model.slug}/{cfg.slug}", deadline, request_timeout=limit_s * 4 + 120)
-                    sess.box_options = _harness_options(rd, bundle, images, props)
-                    for key, image in images.items():
-                        box = Box(image, get_driver(key).box_args(), log_path=rd.logs / f"sandbox-{key}.log")
-                        sess.boxes[key] = stack.enter_context(box)
                     for bench in benches:
                         attempts = attempts_override or bench.attempts
                         if attempts > 1 and _greedy(props):
@@ -424,9 +350,9 @@ def _open_run(ref: str, model: ModelSpec, cfg: ConfigSpec, tier: str, cli_args: 
     return ctx.rd, ctx.bundle, False
 
 
-def _hold_run_to_its_start(rd: RunDir, bundle, engine, benches, allowance: Allowance, images: dict[str, Image], resumed: bool) -> None:
-    """A run spread over several sittings must still be one measurement: same engine build, same harness
-    images, same allowance. Check that on resume; record it before anything runs."""
+def _hold_run_to_its_start(rd: RunDir, bundle, engine, benches, allowance: Allowance, resumed: bool) -> None:
+    """A run spread over several sittings must still be one measurement: same engine build, same
+    allowance. Check that on resume; record it before anything runs."""
     raw = bundle.run.raw
     if resumed:
         build = engine.build_info()
@@ -436,35 +362,13 @@ def _hold_run_to_its_start(rd: RunDir, bundle, engine, benches, allowance: Allow
                 f"{rd.path.name} started on {was.engine} {was.version} ({was.commit_sha}) and this is "
                 f"{build.version} ({build.commit_sha}); a run is measured on one build, so start a new run"
             )
-        for key, image in images.items():
-            had = (raw.get("sandbox_images") or {}).get(key)
-            if had and had["image_id"] != image.image_id:
-                raise EvalError(
-                    f"{key}'s harness changed since {rd.path.name} started ({had['tag']} → {image.tag}); "
-                    "a run is graded by one harness, so start a new run"
-                )
         # Scored again once every benchmark is done; until then the run isn't publishable.
         bundle.run.status = "running"
         bundle.eval_results = []
         bundle.metrics = []
     raw["benchmarks"] = [b.key for b in benches]
     raw["allowance"] = allowance.as_raw()
-    raw["sandbox_images"] = {**(raw.get("sandbox_images") or {}), **{k: i.as_raw() for k, i in images.items()}}
     rd.save(bundle)
-
-
-def _harness_options(rd: RunDir, bundle, images: dict[str, Image], props: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Each harness's settings for this config, the same in every sitting of a run."""
-    recorded = bundle.run.raw.get("harness_options") or {}
-    options = {}
-    for key in images:
-        chosen = get_driver(key).options(props)
-        if key in recorded and recorded[key] != chosen:
-            raise EvalError(f"{key} ran with {recorded[key]} in earlier sittings of {rd.path.name}, but the server now calls for {chosen}")
-        options[key] = chosen
-    bundle.run.raw["harness_options"] = {**recorded, **options}
-    rd.save(bundle)
-    return options
 
 
 def _task_tag(bench: Benchmark, task: Task, attempt: int) -> str:
@@ -540,10 +444,7 @@ def _finish(rd: RunDir, bundle, checkpoint: Checkpoint, benches, subsets, tel, t
     for b in benches:
         attempts = checkpoint.for_benchmark(b.key)
         subset = subsets[b.key]
-        harness, version = _harness(b, subset)
-        result = score(b, attempts, subset_id=subset.id, harness=harness, harness_version=version, n_planned=len(subset.tasks))
-        result.gen_kwargs = dict((bundle.run.raw.get("harness_options") or {}).get(b.key) or {})
-        results.append(result)
+        results.append(score(b, attempts, subset_id=subset.id, harness_version=lab_version(), n_planned=len(subset.tasks)))
         all_metrics += metrics(b, attempts, quick=tier == "quick")
     bundle.eval_results = results
     finish_ok(_ctx(rd, bundle, session_started), all_metrics, tel, telemetry_every_s=TELEMETRY_PUBLISH_S)
@@ -554,14 +455,6 @@ def _finish(rd: RunDir, bundle, checkpoint: Checkpoint, benches, subsets, tel, t
     rd.save(bundle)
     for r in results:
         _say(f"  {r.task}: {r.value:.1%} ± {(r.stderr or 0):.1%} over {r.n_tasks} tasks")
-
-
-def _harness(bench: Benchmark, subset: Subset) -> tuple[str, str]:
-    """Who graded a benchmark: the harness in its sandbox, or the lab's own driver."""
-    if getattr(get_driver(bench.key), "sandboxed", False):
-        source = subset.source
-        return str(source.get("harness") or bench.key), str(source.get("harness_version") or source.get("commit") or "")
-    return "lab", lab_version()
 
 
 def summarise(rd: RunDir) -> str:

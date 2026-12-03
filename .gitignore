@@ -9,6 +9,5 @@ lab/settings.yaml
 web/data/
 web/backups/
 *.kld
-*.gguf
 .env
 web/deploy/local.env

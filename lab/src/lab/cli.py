@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -12,7 +11,7 @@ import typer
 import yaml
 
 from lab import catalog, paths, store
-from lab.catalog import BaseSpec, ConfigSpec, ModelSpec, Source
+from lab.catalog import ConfigSpec, ModelSpec
 from lab.engines.base import get_engine
 from lab.gpu import hosted
 from lab.gpu.lock import gpu_lock, is_locked, read_holder
@@ -32,7 +31,6 @@ app.add_typer(gpu_app, name="gpu")
 
 HOSTED_PORT = 8080
 SERVE_PORT = 8081
-QUANT_RE = re.compile(r"(IQ\d_[A-Z]+(?:_[A-Z])?|Q\d_K_[SML]|Q\d_K|Q\d_\d|MXFP4|BF16|F16|F32)", re.I)
 
 
 def _cli_args() -> str:
@@ -93,7 +91,7 @@ def gpu_run(
 # -- doctor ------------------------------------------------------------------
 @app.command()
 def doctor() -> None:
-    """Check GPU, lock, hosted model, llama.cpp build and disk."""
+    """Check GPU, lock, hosted model, vLLM checkout and disk."""
     import shutil
 
     from lab.snapshot import hardware_snapshot
@@ -115,14 +113,9 @@ def doctor() -> None:
     line(not is_locked(), "gpu lock", f"held by {read_holder()}" if is_locked() else "free")
     state = hosted.hosted_state()
     line(True, "hosted", f"{'active' if hosted.hosted_active() else 'inactive'}; promoted={state['ref'] if state else None}")
-    try:
-        b = get_engine("llama.cpp").build_info()
-        line(not b.extra.get("dirty"), "llama.cpp", f"{b.commit_sha} build {b.version} {'(DIRTY tree)' if b.extra.get('dirty') else ''}")
-    except Exception as e:  # noqa: BLE001
-        line(False, "llama.cpp", str(e))
-    vllm_models = [m for m in catalog.list_models() if m.engine == "vllm"]
-    if vllm_models:
-        _doctor_vllm(line, vllm_models)
+    models = catalog.list_models()
+    if models:
+        _doctor_vllm(line, models)
     models_on_nvme = paths.MODELS == Path("/mnt/models")
     paths.MODELS.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(paths.MODELS).free / 2**30
@@ -140,10 +133,9 @@ def doctor() -> None:
 
 
 def _doctor_vllm(line, models: list[ModelSpec]) -> None:
-    from lab.catalog import VllmParams
     from lab.engines.vllm import Vllm, checkout_for
 
-    configs = [(m, c) for m in models for c in catalog.list_configs(m.slug) if isinstance(c.params, VllmParams)]
+    configs = [(m, c) for m in models for c in catalog.list_configs(m.slug)]
     pins = sorted({c.params.launcher_commit for _, c in configs})
     # Each pinned commit runs from its own checkout (checkout_for): the hosted stack's, and any per-commit one.
     for pin in pins or [""]:
@@ -179,39 +171,6 @@ def _doctor_vllm(line, models: list[ModelSpec]) -> None:
 
 
 # -- models ------------------------------------------------------------------
-@model_app.command("add")
-def model_add(
-    repo: str = typer.Argument(..., help="HF repo, e.g. ggml-org/gemma-3-4b-it-GGUF"),
-    file: str = typer.Argument(..., help="GGUF file within the repo"),
-    base: str = typer.Option(..., help="Base model slug, e.g. gemma-3-4b-it"),
-    quant: str | None = typer.Option(None, help="Quant label (guessed from file name)"),
-    slug: str | None = typer.Option(None, help="Model slug (default: <base>-<quant>-gguf)"),
-    name: str | None = typer.Option(None),
-    revision: str | None = typer.Option(None),
-) -> None:
-    """Download a GGUF from the HF Hub and register it."""
-    from huggingface_hub import hf_hub_download
-
-    quant = quant or ((m := QUANT_RE.search(file)) and m.group(1).upper())
-    if not quant:
-        _fail("could not guess the quant from the file name; pass --quant")
-    slug = slug or catalog.slugify(f"{base}-{quant}-gguf")
-    path = Path(hf_hub_download(repo_id=repo, filename=file, revision=revision))
-    resolved_rev = path.parent.name if path.parent.parent.name == "snapshots" else revision
-    if not catalog.base_path(base).is_file():
-        catalog.save_base(BaseSpec(slug=base, name=base, hf_repo=None))
-        typer.echo(f"created base stub {catalog.base_path(base)} — fill in family/params_b/arch")
-    size_gb = path.stat().st_size / 1e9
-    spec = ModelSpec(
-        slug=slug,
-        name=name or f"{catalog.load_base(base).name} {quant}",
-        base=base,
-        quant=quant,
-        source=Source(repo=repo, file=file, revision=resolved_rev),
-    )
-    typer.echo(f"saved {catalog.save_model(spec)} ({size_gb:.2f} GB at {path})")
-
-
 @model_app.command("ls")
 def model_ls() -> None:
     for m in catalog.list_models():
@@ -222,7 +181,7 @@ def model_ls() -> None:
 # -- configs -----------------------------------------------------------------
 def _set_dotted(data: dict, key: str, value: str) -> None:
     parts = key.split(".")
-    if parts[0] not in ("params", "bench", "eval_overrides", "name", "notes"):
+    if parts[0] not in ("params", "eval_overrides", "name", "notes"):
         parts = ["params", *parts]
     cur = data
     for p in parts[:-1]:
@@ -236,7 +195,7 @@ def config_new(
     slug: str,
     name: str | None = typer.Option(None),
     from_: str | None = typer.Option(None, "--from", help="Copy an existing config slug of this model"),
-    set_: list[str] = typer.Option([], "--set", help="key=value, e.g. ctx=32768, cache_type_k=q8_0, bench.depths=[0,8192]"),
+    set_: list[str] = typer.Option([], "--set", help="key=value, e.g. ctx=32768, max_seqs=4"),
 ) -> None:
     """Create a settings config. Keys without a prefix go to params."""
     catalog.load_model(model)
@@ -287,27 +246,15 @@ def serve(
 @app.command()
 def bench(
     ref: str,
-    speed: bool = typer.Option(False, "--speed", help="llama-bench native speed (llama.cpp only; its default)"),
-    http: bool = typer.Option(False, "--http", help="Chat benchmark over the server's API, any engine (vLLM's default)"),
-    reps: int | None = typer.Option(None, help="Override bench.reps (llama-bench)"),
     wait: bool = typer.Option(False, help="Queue behind a held GPU lock instead of failing"),
     keep_paused: bool = typer.Option(False, help="Leave the hosted model stopped afterwards"),
 ) -> None:
-    """Benchmark a config and store a local run (publish separately)."""
-    if speed and http:
-        _fail("pick one of --speed and --http; each is its own run")
-    model, _ = catalog.load_config(ref)
-    if not speed and not http:
-        http = model.engine != "llama.cpp"
+    """Run the chat speed benchmark against a config and store a local run (publish separately)."""
+    from lab.bench.http_chat import run_http
+
+    catalog.load_config(ref)
     _check_power()
-    if http:
-        from lab.bench.http_chat import run_http
-
-        rd = run_http(ref, wait=wait, keep_paused=keep_paused, cli_args=_cli_args())
-    else:
-        from lab.bench.native_llamacpp import run_speed
-
-        rd = run_speed(ref, wait=wait, keep_paused=keep_paused, reps=reps, cli_args=_cli_args())
+    rd = run_http(ref, wait=wait, keep_paused=keep_paused, cli_args=_cli_args())
     _print_run(rd)
     typer.echo(f"\nrun saved: {rd.path}\npublish with: lab publish {rd.path.name}")
 
@@ -317,9 +264,9 @@ def bench(
 def eval_cmd(
     ref: str,
     tier: str = typer.Option("quick", help="quick (every config) or deep (configs worth a night each)"),
-    benchmarks: str | None = typer.Option(None, help="Comma-separated subset of the tier, e.g. aime_2025,gpqa_diamond"),
+    benchmarks: str | None = typer.Option(None, help="Comma-separated subset of the tier"),
     limit: int | None = typer.Option(None, help="First N tasks of each benchmark: a smoke test, never publishable"),
-    attempts: int | None = typer.Option(None, help="Override attempts per task (AIME uses 4)"),
+    attempts: int | None = typer.Option(None, help="Override attempts per task"),
     parallel: int = typer.Option(1, help="Requests in flight, up to what the config already serves"),
     resume: str | None = typer.Option(None, help="Continue a run: its id or directory name"),
     stop_at: str | None = typer.Option(None, "--stop-at", help="End the sitting cleanly at HH:MM local time"),
@@ -328,11 +275,13 @@ def eval_cmd(
     unpublished_speed: bool = typer.Option(False, help="Size allowances from a local speed run that isn't published yet"),
 ) -> None:
     """Run capability benchmarks against a config. Chat pauses while they run; publish separately."""
-    from lab.evals.registry import missing_from_tier
+    from lab.evals.registry import missing_from_tier, tier_benchmarks
     from lab.evals.runner import run_evals, summarise
 
     if tier not in ("quick", "deep"):
         _fail(f"--tier is quick or deep, not {tier!r}")
+    if not tier_benchmarks(tier):
+        _fail(f"no benchmarks registered for the {tier} tier")
     _check_power()
     # A tier runs for hours, usually over ssh. A dropped connection or a `systemctl stop` should end the
     # sitting the way Ctrl-C does — checkpoint saved, resumable, chat handed back — not kill it outright.
@@ -376,7 +325,10 @@ def eval_pin(benchmark: str, force: bool = typer.Option(False, help="Rewrite a p
     """Pin a benchmark's task list, so later runs are comparable with earlier ones."""
     from lab.evals.drivers import get_driver
     from lab.evals.drivers.base import subset_file, write_pin
+    from lab.evals.registry import BY_KEY
 
+    if benchmark not in BY_KEY:
+        _fail(f"unknown benchmark {benchmark!r}; registered: {', '.join(BY_KEY) or 'none'}")
     if subset_file(benchmark).is_file() and not force:
         _fail(f"{subset_file(benchmark)} already exists; pass --force to rewrite it (results before and after stop being comparable)")
     subset = get_driver(benchmark).subset()
@@ -448,19 +400,16 @@ def runs_thinking(
 @runs_app.command("markers")
 def runs_markers(
     ref: str,
-    benchmarks: str | None = typer.Option(None, help="Comma-separated benchmark keys (default: all but GPQA)"),
+    benchmarks: str | None = typer.Option(None, help="Comma-separated benchmark keys (default: all)"),
     top: int = typer.Option(30, help="How many sentence-opening words to list"),
 ) -> None:
     """The words a run's reasoning opens its sentences with, per 1,000 words, finished and cut-off attempts apart.
 
-    THINK_PENALTY_WORDS are chosen from this. GPQA is refused: none of its text leaves the machine.
+    THINK_PENALTY_WORDS are chosen from this.
     """
     from lab.evals import efficiency
 
-    try:
-        typer.echo(efficiency.markers_report(store.find_run(ref).path, benchmarks.split(",") if benchmarks else None, top), nl=False)
-    except ValueError as e:
-        _fail(str(e))
+    typer.echo(efficiency.markers_report(store.find_run(ref).path, benchmarks.split(",") if benchmarks else None, top), nl=False)
 
 
 # -- publish -----------------------------------------------------------------
@@ -532,7 +481,7 @@ def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
     if paths.HOSTED_SH in previous:
         paths.HOSTED_SH.chmod(0o755)
     hosted.report_starting(prev_ref)
-    healthy = hosted.start_hosted(wait_health=True, timeout_s=get_engine(prev.get("engine", "llama.cpp")).boot_timeout_s)
+    healthy = hosted.start_hosted(wait_health=True, timeout_s=get_engine(prev.get("engine", "vllm")).boot_timeout_s)
     _fail(f"{ref} failed to become healthy (see: {logs}); rolled back to {prev_ref}, "
           f"which is {'healthy again' if healthy else 'NOT healthy either'}")
 

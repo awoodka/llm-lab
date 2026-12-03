@@ -4,9 +4,7 @@
 # patterns; this covers history with the exact literals, which are themselves private, so they live outside the
 # repository, one fixed string per line:
 #   ~/.config/llm-lab/redact-literals.txt   real hostnames, addresses, paths and names of the lab's infrastructure
-#   ~/.config/llm-lab/gpqa-fragments.txt    a fragment of every GPQA question: its authors ask that the questions
-#                                           stay off the web, so no transcript may ever be committed
-# Both must be mode 600 (LLM_LAB_PRIVATE_DIR overrides the directory). Only commit and file names are printed,
+# It must be mode 600 (LLM_LAB_PRIVATE_DIR overrides the directory). Only commit and file names are printed,
 # never the matching text. Exit 0 clean, 1 found something, 2 could not check.
 set -Euo pipefail
 
@@ -20,7 +18,7 @@ git -C "$repo" rev-list --all > "$work/revs" || exit 2
 echo "checking $(wc -l < "$work/revs") commits reachable from: $(git -C "$repo" for-each-ref --format='%(refname)' | paste -sd' ')"
 
 status=0
-for name in redact-literals gpqa-fragments; do
+for name in redact-literals; do
   list=$dir/$name.txt
   if [ ! -s "$list" ]; then echo "missing or empty: $list"; exit 2; fi
   if [ "$(stat -c %a "$list")" != 600 ]; then echo "$list must be mode 600"; exit 2; fi

@@ -60,7 +60,7 @@ services:
     extra_hosts: *ai-host
     environment:
       OPENAI_API_BASE_URL: https://${AI_HOST:?missing from .env}:8443/v1
-      OPENAI_API_KEY: none   # llama-server and TabbyAPI on ai run without a key
+      OPENAI_API_KEY: none   # the vLLM server on ai runs without a key
       ENABLE_OLLAMA_API: "false"
       # No login of its own: Cloudflare Access (an allow list of emails) is the gate. WEBUI_AUTH can only be
       # changed before the first account exists, so turning it on later means resetting Open WebUI's data.

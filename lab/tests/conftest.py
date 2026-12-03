@@ -17,10 +17,10 @@ HARDWARE = HardwareSnapshot(
 )
 
 QWEN_LADDER = [
-    Metric(key="pp_tps", method="llama-bench", n_prompt=512, value=949, unit="t/s"),
-    Metric(key="tg_tps", method="llama-bench", n_gen=128, depth=0, value=31.8, unit="t/s"),
-    Metric(key="tg_tps", method="llama-bench", n_gen=128, depth=4096, value=30.9, unit="t/s"),
-    Metric(key="tg_tps", method="llama-bench", n_gen=128, depth=16384, value=28.2, unit="t/s"),
+    Metric(key="prefill_tps", method="http-sampled", value=949, unit="t/s"),
+    Metric(key="decode_tps", method="http-sampled", depth=0, value=31.8, unit="t/s"),
+    Metric(key="decode_tps", method="http-sampled", depth=4096, value=30.9, unit="t/s"),
+    Metric(key="decode_tps", method="http-sampled", depth=16384, value=28.2, unit="t/s"),
 ]
 
 
@@ -36,12 +36,12 @@ def speed_bundle():
         run.update(run_kwargs)
         return RunBundle(
             base_model=BaseModelInfo(slug="qwen3.8-27b", name="Qwen3.8 27B"),
-            model=ModelInfo(slug="qwen3.8-27b-q4_k_m-gguf", name="Qwen3.8 27B Q4_K_M", base="qwen3.8-27b",
-                            engine="llama.cpp", format="gguf", quant="Q4_K_M"),
-            config=ConfigInfo(slug="64k-q8kv", name="64k q8_0 KV", config_hash="hash-a",
-                              params={"ctx": ctx}, launch_command="llama-server -m x.gguf"),
+            model=ModelInfo(slug="qwen3.8-27b-w4a16-autoround-fast", name="Qwen3.8 27B W4A16", base="qwen3.8-27b",
+                            engine="vllm", format="safetensors", quant="W4A16"),
+            config=ConfigInfo(slug="64k-dflash2", name="64k DFlash", config_hash="hash-a",
+                              params={"ctx": ctx}, launch_command="single-user/start_qwen.sh"),
             hardware=HARDWARE,
-            engine_build=EngineBuild(engine="llama.cpp", version="10883", commit_sha="91f6a6cf3"),
+            engine_build=EngineBuild(engine="vllm", version="0.11.0", commit_sha="91f6a6cf3"),
             run=RunRecord(**run),
             metrics=QWEN_LADDER if metrics is None else metrics,
         )

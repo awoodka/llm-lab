@@ -24,16 +24,4 @@ params:
     REASONING_EFFORT: ''
     THINK_PENALTY: '0'
   extra_args: []
-bench:
-  n_prompt: 512
-  n_gen: 128
-  depths:
-  - 0
-  - 4096
-  - 16384
-  reps: 5
-  delay_s: 3
-  http_prompt_lengths:
-  - 512
-  - 4096
 eval_overrides: {}

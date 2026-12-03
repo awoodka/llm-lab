@@ -9,8 +9,8 @@ hosts a private chat, with every setting behind every number on the page.
 - `web/`: the site, Node/TypeScript (Hono + SQLite), for a separate web host, with its deploy scripts in
   `web/deploy/`. It has two listeners: public pages, and a publishing API that only the tailnet can reach.
 
-A **model** is a base model plus a quant (Qwen 27B Q3_K_M and Q4_K_M are different models). A **config** is one set
-of runtime settings for a model (context, KV-cache type, offload, speculative decoding and so on), referenced as
+A **model** is a base model plus a quant (two quants of Qwen3.8 27B are different models). A **config** is one set
+of runtime settings for a model (context, KV-cache pool, speculative decoding and so on), referenced as
 `<model>/<config>`. A **run** is one benchmark or eval sitting; it stays local until you publish it.
 
 ## Current work: steering how Qwen3.8 thinks
@@ -36,40 +36,31 @@ So far, from server-level tests rather than evals:
   "Actually" or "Maybe".
 - The focused prompt alone didn't change how long the model thinks.
 
-The evals are running now: a pilot on parts of AIME 2025 and LiveCodeBench, then the full benchmarks for whichever
-lever holds up. Each lever is judged against the fork with its levers off, on the same install and in the same week:
-the fork's speed runs came out a few percent faster than the baseline's, and since the allowance scales with speed,
-comparing against the old baseline alone would hand the levers extra room to think. Results will land here and in
-the fork's [docs/thinking-levers.md](https://github.com/awoodka/qwen38-27b-rtx3090/blob/thinking-levers/docs/thinking-levers.md).
-
 ## Workflow
 
 ```sh
 cd lab
 uv run lab doctor
 
-# register a GGUF (downloads to HF_HOME) and describe its base model in catalog/bases/<base>.yaml
-uv run lab model add unsloth/Qwen3-30B-A3B-GGUF Qwen3-30B-A3B-Q4_K_M.gguf --base qwen3-30b-a3b
-
-# create settings to try; keys without a prefix go to params
-uv run lab config new qwen3-30b-a3b-q4_k_m-gguf 32k-q8kv --set ctx=32768 --set cache_type_k=q8_0 --set cache_type_v=q8_0
-uv run lab config show qwen3-30b-a3b-q4_k_m-gguf/32k-q8kv --cmd
+# create settings to try, copied from an existing config; keys without a prefix go to params
+uv run lab config new qwen3.8-27b-w4a16-autoround-fast 32k --from 64k-dflash2 --set ctx=32768
+uv run lab config show qwen3.8-27b-w4a16-autoround-fast/32k --cmd
 
 # tinker interactively (pauses the hosted model; Ctrl-C resumes it)
-uv run lab serve qwen3-30b-a3b-q4_k_m-gguf/32k-q8kv --host 0.0.0.0
+uv run lab serve qwen3.8-27b-w4a16-autoround-fast/32k --host 0.0.0.0
 
 # benchmark and score → inspect → publish
-uv run lab bench qwen3-30b-a3b-q4_k_m-gguf/32k-q8kv
-uv run lab eval qwen3-30b-a3b-q4_k_m-gguf/32k-q8kv --tier quick
+uv run lab bench qwen3.8-27b-w4a16-autoround-fast/32k
+uv run lab eval qwen3.8-27b-w4a16-autoround-fast/32k --tier quick
 uv run lab runs ls --unpublished
 uv run lab publish <run-dir-name-or-id>
 
 # host the winner: it becomes the chat model
-uv run lab promote qwen3-30b-a3b-q4_k_m-gguf/32k-q8kv
+uv run lab promote qwen3.8-27b-w4a16-autoround-fast/32k
 ```
 
 Guarantees:
-- Every knob is rendered explicitly, including `--fit off`, `-np` and `--cache-ram`, so engine defaults never leak into results.
+- Every knob is rendered explicitly as a launcher variable, so engine defaults never leak into results.
 - Configs are hash-locked: the site refuses a config slug that is republished with different settings.
 - GPU jobs take `state/gpu.lock`, stop the hosted model, wait for idle VRAM and a GPU below 45 °C, then restart the hosted model afterwards, even after a crash: `lab-recover.timer` puts chat back within two minutes.
 - GPU work refuses to start while the card's enforced power limit is above `LAB_MAX_POWER_W` (250 W by default).
@@ -92,12 +83,11 @@ The chat is [Open WebUI](https://github.com/open-webui/open-webui) with no login
 gate, Caddy refuses requests without Access's header, and `check-public.sh` cuts Open WebUI off from Caddy if the chat
 ever stops redirecting to Access. The tailnet is plumbing only; nothing public points into it.
 
-## Engines
+## Engine
 
-`llama.cpp` runs every GGUF. The second engine is vLLM, through a **pinned clone of
+The engine is vLLM, through a **pinned clone of
 [syv-ai/qwen38-27b-rtx3090](https://github.com/syv-ai/qwen38-27b-rtx3090)**: patched vLLM 0.28.0 with a W4A16
-AutoRound checkpoint and a DFlash2 draft model, which serves Qwen3.8 27B about five times faster than the Q4_K_M
-GGUF on the same card (146 t/s against 30.6 t/s of chat generation). Its fork,
+AutoRound checkpoint and a DFlash2 draft model, which serves Qwen3.8 27B at 146 t/s of chat generation. Its fork,
 **[awoodka/qwen38-27b-rtx3090](https://github.com/awoodka/qwen38-27b-rtx3090)**, adds opt-in levers that steer how
 Qwen3.8 spends its thinking, measured with this lab ([current work](#current-work-steering-how-qwen38-thinks)).
 
@@ -124,34 +114,28 @@ Qwen3.8 spends its thinking, measured with this lab ([current work](#current-wor
   lock, pauses chat, runs a command in its own process group and restores chat afterwards.
 
 ```sh
-uv run lab bench qwen3.8-27b-w4a16-autoround-fast/64k-dflash2      # --http is the default for vLLM
+uv run lab bench qwen3.8-27b-w4a16-autoround-fast/64k-dflash2
 uv run lab promote qwen3.8-27b-w4a16-autoround-fast/64k-dflash2    # rolls back on its own if it never gets healthy
 ```
 
 Then set the default model in Open WebUI (Admin → Settings → Models) so new chats use it.
 
-**Rollback:** `lab promote` the previous config (a llama.cpp config boots in about 20 s) and reset Open WebUI's
+**Rollback:** `lab promote` the previous config and reset Open WebUI's
 default model; for the serving stack itself, point `~/qwen-serving` back at the previous clone; `lab unpublish <run>`
 removes published numbers.
 
-## Speed: two methods, never mixed
+## Speed
 
-- `lab bench <ref> --speed` is llama-bench: llama.cpp only, no chat template, short generations, and it sweeps context
-  depth. It answers "how fast is this engine at depth N".
-- `lab bench <ref> --http` is `chat-c1-v1`, any engine: eight real chat prompts through the server's own
-  OpenAI-compatible API, one at a time, a discarded warmup and then a sampled and a greedy cohort, 1024 tokens each
-  with thinking off. TTFT is the first content delta; TPOT spreads first-to-last delta over the server's token count,
-  never over chunks, because speculative decoding packs several tokens into one. Every request must be cold, so vLLM
-  gets a fresh `cache_salt` and llama.cpp gets `cache_prompt: false`.
-
-The same model measures ~33 t/s under llama-bench and ~30.6 t/s over HTTP; both are right, and the site keeps them in
-separate columns. Compare engines only through the HTTP method.
+`lab bench <ref>` is `chat-c1-v1`: eight real chat prompts through the server's own OpenAI-compatible API, one at a
+time, a discarded warmup and then a sampled and a greedy cohort, 1024 tokens each with thinking off. TTFT is the first
+content delta; TPOT spreads first-to-last delta over the server's token count, never over chunks, because speculative
+decoding packs several tokens into one. Every request must be cold, so each gets a fresh `cache_salt`.
 
 ## Capability evals
 
 ```sh
-uv run lab eval <ref> --tier quick                                  # LiveCodeBench, BFCL, GPQA Diamond, AIME 2025
-uv run lab eval <ref> --tier quick --benchmarks aime_2025 --limit 2 # a smoke test; never publishable
+uv run lab eval <ref> --tier quick
+uv run lab eval <ref> --tier quick --benchmarks <key> --limit 2     # a smoke test; never publishable
 uv run lab eval <ref> --resume <run> --stop-at 07:30                # tiers can span several sittings
 ```
 
@@ -160,35 +144,30 @@ uv run lab eval <ref> --resume <run> --stop-at 07:30                # tiers can 
   own published speed, after reading the prompt. Thinking counts against it, and an answer that doesn't finish is
   wrong, so speed buys reasoning. The allowance proxy (`lab/src/lab/evals/proxy.py`) is the only place request size
   is set; it counts every prompt with the server's own tokenizer and checks each answer against the server's usage.
-- **Official harnesses where they exist:** LiveCodeBench and BFCL run their own published code for prompts and
-  grading, in no-network containers on the web host, and ask the lab for completions over a pipe. AIME and GPQA are
-  graded by the lab (the boxed integer; the last "Answer: X").
-- **Pinned subsets:** `lab/subsets/` holds the task ids each benchmark is pinned to, so every run answers the same
-  questions. GPQA's authors ask that its questions stay off the web: the repository holds its ids only, runs publish
-  scores and task ids, and the lab's reports print aggregates (`lab runs markers` refuses GPQA outright).
+- **Pinned subsets:** `lab eval-pin <key>` writes the task ids a benchmark is pinned to into `lab/subsets/`, so
+  every run answers the same questions.
 - A tier is scored as one run; `lab publish` refuses partial tiers and `--limit` smoke tests.
 
 The site's [methodology page](https://localinference.alexwoodka.com/methodology) is the full account: the allowance
-formula, the coding-work score, the error bars, and what the numbers don't show.
+formula, the score, the error bars, and what the numbers don't show.
 
 ### How a run spent its thinking
 
 ```sh
 uv run lab runs thinking <run> [<run>...] [--baseline <run>] [--format table|markdown|csv]
-uv run lab runs markers <run> --benchmarks livecodebench,bfcl
+uv run lab runs markers <run> --benchmarks <key>
 ```
 
 `thinking` gives, per benchmark: accuracy ± SE, reasoning tokens (the server's count where the run kept it, else the
-completion tokens, labelled), length stops, reflection-marker rates per 1,000 reasoning words, tok/s, and for AIME the
-share of reasoning after the answer first appears. With `--baseline` it adds task-paired deltas with bootstrap 95%
+completion tokens, labelled), length stops, reflection-marker rates per 1,000 reasoning words and tok/s. With `--baseline` it adds task-paired deltas with bootstrap 95%
 intervals and the net count of newly failed attempts. `markers` lists the words the reasoning opens its sentences with,
 finished and cut-off attempts apart; it is where a marker penalty's word list comes from. Both print aggregates and task
-ids only, and `markers` refuses GPQA outright.
+ids only.
 
 ## Deploying your own
 
-You need a **GPU host** (Linux, an NVIDIA card, [uv](https://docs.astral.sh/uv/), a CUDA build of llama.cpp in
-`~/llama.cpp`) and a **web host** with Docker, both on one [Tailscale](https://tailscale.com) tailnet, plus a
+You need a **GPU host** (Linux, an NVIDIA card, [uv](https://docs.astral.sh/uv/), the vLLM checkout described under
+[Engine](#engine)) and a **web host** with Docker, both on one [Tailscale](https://tailscale.com) tailnet, plus a
 Cloudflare zone with a tunnel for the public side. The web host is expected to run a shared "edge": Caddy (with a
 healthcheck) and cloudflared on a Docker network named `edge`, and a Caddyfile that defines a `secheaders` snippet.
 
@@ -210,7 +189,6 @@ for example from a oneshot unit), or set `LAB_MAX_POWER_W` to the limit you run:
 ```yaml
 web_url: https://web.<tailnet>.ts.net
 ingest_token: "<INGEST_TOKEN from the app's .env on the web host>"
-sandbox_host: you@web     # LiveCodeBench and BFCL run their containers here, over ssh (BatchMode): key or Tailscale SSH
 ```
 
 On the **web host**, as the user who will deploy (uid 1000, which the site's container runs as), pick an app
@@ -261,7 +239,7 @@ chat off at once, delete its public hostname in Cloudflare or run `docker networ
 cd lab && uv run pytest
 cd web && npm test && npx tsc --noEmit
 INGEST_TOKEN=devtoken npm run dev          # pages on http://127.0.0.1:3000, publishing API on http://127.0.0.1:3100
-scripts/prepush-check.sh                   # before a push: your private literals and GPQA fragments (~/.config/llm-lab) in all history
+scripts/prepush-check.sh                   # before a push: your private literals (~/.config/llm-lab) in all history
 ```
 To publish to a local dev site, set `web_url: http://127.0.0.1:3100` and `ingest_token: devtoken` in `lab/settings.yaml`.
 `lab/tests/test_repo_hygiene.py` fails if a tracked file names a tailnet host or address, an inbox or a host's disk;
@@ -270,8 +248,8 @@ examples use `example-tailnet`, `100.64.0.1` and `example.com`.
 ## License
 
 Apache License 2.0 ([LICENSE](LICENSE)). [NOTICE](NOTICE) lists the material this repository adapts (the chat
-benchmark's prompts from syv-ai/qwen38-27b-rtx3090, BFCL's grading, the simple-evals GPQA prompt) and what it fetches
-at run time under its own terms (LiveCodeBench, bfcl-eval, the datasets, Open WebUI).
+benchmark's prompts from syv-ai/qwen38-27b-rtx3090) and what it fetches at run time under its own terms (vLLM and
+Open WebUI).
 
 The history was rewritten once, when the repository went public, to take one homelab's private details out of it;
 [docs/history-rewrite.md](docs/history-rewrite.md) maps the old commit ids, which runs published before then record

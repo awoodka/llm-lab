@@ -29,7 +29,6 @@ DATASETS = MODELS / "datasets"
 # so through that symlink the root is /usr and cuda_runtime.h goes missing: always hand the engine the real root.
 CUDA_HOME = Path(os.environ.get("LAB_CUDA_HOME", "/usr/local/cuda"))
 
-LLAMA_CPP = Path(os.environ.get("LAB_LLAMA_CPP", Path.home() / "llama.cpp"))
 # The syv-ai vLLM stack: a pinned clone with its own venv and models/. An upgrade is a new clone and a new symlink.
 QWEN_SERVING = Path(os.environ.get("LAB_QWEN_SERVING", Path.home() / "qwen-serving"))
 #: With LAB_QWEN_SERVING set, that one checkout serves every config. Otherwise a config whose pinned commit has

@@ -1,7 +1,7 @@
 import pytest
 
 from lab import catalog, paths
-from lab.catalog import ConfigSpec, ModelSpec, Params, Source
+from lab.catalog import ConfigSpec, ModelSpec, Source, VllmParams
 from lab.gpu.lock import LockBusy, gpu_lock, is_locked
 
 
@@ -14,31 +14,35 @@ def tmp_lab(tmp_path, monkeypatch):
 
 
 def _model() -> ModelSpec:
-    return ModelSpec(slug="m-q4_k_m-gguf", name="M Q4", base="m", quant="Q4_K_M", source=Source(repo="r/m", file="m.gguf", revision="abc"))
+    return ModelSpec(slug="m-w4a16", name="M W4A16", base="m", quant="W4A16", source=Source(repo="r/m", revision="abc"))
+
+
+def _params(**kw) -> VllmParams:
+    return VllmParams(launcher="single-user/start_qwen.sh", launcher_commit="a" * 40, **kw)
 
 
 def test_config_hash_tracks_params_and_revision():
     m = _model()
-    c1 = ConfigSpec(slug="a", name="a")
-    c2 = ConfigSpec(slug="b", name="b")  # same params, different slug/name → same measurement identity
-    c3 = ConfigSpec(slug="a", name="a", params=Params(ctx=32768))
+    c1 = ConfigSpec(slug="a", name="a", params=_params())
+    c2 = ConfigSpec(slug="b", name="b", params=_params())  # same params, different slug/name → same measurement identity
+    c3 = ConfigSpec(slug="a", name="a", params=_params(ctx=32768))
     assert catalog.config_hash(m, c1) == catalog.config_hash(m, c2)
     assert catalog.config_hash(m, c1) != catalog.config_hash(m, c3)
-    m2 = m.model_copy(update={"source": Source(repo="r/m", file="m.gguf", revision="def")})
+    m2 = m.model_copy(update={"source": Source(repo="r/m", revision="def")})
     assert catalog.config_hash(m, c1) != catalog.config_hash(m2, c1)
 
 
 def test_config_roundtrip():
     m = _model()
     catalog.save_model(m)
-    catalog.save_config(m.slug, ConfigSpec(slug="32k", name="32k", params=Params(ctx=32768, cache_type_k="q8_0")))
+    catalog.save_config(m.slug, ConfigSpec(slug="32k", name="32k", params=_params(ctx=32768, max_seqs=2)))
     model, cfg = catalog.load_config(f"{m.slug}/32k")
-    assert model == m and cfg.params.ctx == 32768 and cfg.params.cache_type_k == "q8_0"
+    assert model == m and cfg.params.ctx == 32768 and cfg.params.max_seqs == 2
 
 
 def test_unknown_param_rejected():
     with pytest.raises(ValueError):
-        Params.model_validate({"ctx_size": 4096})
+        VllmParams.model_validate({"launcher": "s.sh", "launcher_commit": "a" * 40, "ctx_size": 4096})
 
 
 def test_gpu_lock_is_exclusive():

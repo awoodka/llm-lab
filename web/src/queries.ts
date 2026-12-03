@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import { allowance, binomialStderr, byKey, issuesPerNight, quickScore, score } from './scoring.ts';
+import { allowance, binomialStderr, score } from './scoring.ts';
 import type { BenchScore, Score, SpeedPoint } from './scoring.ts';
 import type { HostedRow, PauseRow } from './status.ts';
 
@@ -32,7 +32,7 @@ export type EvalRow = {
   subset_id: string | null;
   n_tasks: number | null;
   attempts_per_task: number | null;
-  /** How the harness was run, e.g. BFCL's tool mode. Two rows are only comparable when these match. */
+  /** How the harness was run. Two rows are only comparable when these match. */
   gen_kwargs: Record<string, unknown> | null;
 };
 
@@ -62,9 +62,7 @@ export type ConfigView = {
   params: Record<string, unknown>;
   launch_command: string;
   notes: string | null;
-  /** Engine-native speed (llama-bench). */
-  speed: RunSummary | null;
-  /** Same-protocol chat benchmark over HTTP, comparable across engines. */
+  /** The chat benchmark over HTTP. */
   chat: RunSummary | null;
   quality: RunSummary | null;
   evalsQuick: RunSummary | null;
@@ -118,7 +116,7 @@ function toRun(db: Db, r: Row, withTelemetry: boolean): RunSummary {
  * Latest run of a kind, preferring non-throttled runs.
  *
  * `tier` separates quick from deep evals; without it the newer tier would hide the other. `methodLike`
- * keeps runs measured different ways apart, so a chat-benchmark run never hides a llama-bench one.
+ * keeps only runs with a metric measured that way.
  */
 function latestRun(db: Db, configId: number, kind: string, opts: { tier?: string; methodLike?: string } = {}): RunSummary | null {
   const where = [`r.config_id = ?`, `r.kind = ?`];
@@ -142,7 +140,6 @@ function loadConfigs(db: Db, modelId: number, withHistory: boolean): ConfigView[
   return rows.map((c) => ({
     id: c.id, slug: c.slug, name: c.name, config_hash: c.config_hash, params: JSON.parse(c.params_json),
     launch_command: c.launch_command, notes: c.notes,
-    speed: latestRun(db, c.id, 'speed', { methodLike: 'llama-bench' }),
     chat: latestRun(db, c.id, 'speed', { methodLike: 'http-%' }),
     quality: latestRun(db, c.id, 'quality'),
     evalsQuick: latestRun(db, c.id, 'evals', { tier: 'quick' }),
@@ -210,47 +207,8 @@ export function getHardware(db: Db) {
 }
 
 // -- metric selection ----------------------------------------------------------
-const METHOD_PREFERENCE = ['http', 'llama-bench'];
-
 export function pick(run: RunSummary | null, key: string, dims: Partial<Pick<MetricRow, 'depth' | 'n_prompt' | 'n_gen' | 'method'>> = {}): MetricRow | undefined {
-  if (!run) return undefined;
-  const matches = run.metrics.filter(
-    (m) => m.key === key && Object.entries(dims).every(([k, v]) => (m as Record<string, unknown>)[k] === v),
-  );
-  const rank = (m: MetricRow) => {
-    const i = METHOD_PREFERENCE.indexOf(m.method);
-    return i === -1 ? METHOD_PREFERENCE.length : i;
-  };
-  return matches.sort((a, b) => rank(a) - rank(b))[0];
-}
-
-export function depthsFor(run: RunSummary | null, key: string): number[] {
-  return [...new Set((run?.metrics ?? []).filter((m) => m.key === key).map((m) => m.depth))].sort((a, b) => a - b);
-}
-
-export type Headline = {
-  pp0?: MetricRow;
-  tg0?: MetricRow;
-  tgDeep?: MetricRow;
-  vram?: MetricRow;
-  tokJ?: MetricRow;
-  watts?: MetricRow;
-};
-
-/** llama-bench numbers of a config. Every pick names the method, so a chat-benchmark number never stands in. */
-export function headline(cfg: ConfigView): Headline {
-  const s = cfg.speed;
-  const lb = { method: 'llama-bench' };
-  const tgDepths = depthsFor(s, 'tg_tps');
-  const deepest = tgDepths.at(-1);
-  return {
-    pp0: pick(s, 'pp_tps', { ...lb, depth: 0 }),
-    tg0: pick(s, 'tg_tps', { ...lb, depth: 0 }),
-    tgDeep: deepest ? pick(s, 'tg_tps', { ...lb, depth: deepest }) : undefined,
-    vram: pick(s, 'vram_peak_mb', lb),
-    tokJ: pick(s, 'tokens_per_joule', { ...lb, depth: 0, n_prompt: 0 }),
-    watts: pick(s, 'gpu_w_avg', { ...lb, depth: 0, n_prompt: 0 }),
-  };
+  return run?.metrics.find((m) => m.key === key && Object.entries(dims).every(([k, v]) => (m as Record<string, unknown>)[k] === v));
 }
 
 /** The chat benchmark's cohorts: the model's default sampling (what pages lead with) and greedy decoding. */
@@ -295,14 +253,12 @@ export type ScoredConfig = {
   /** Percent solved per benchmark key, from the latest run of each tier. */
   scores: Record<string, BenchScore>;
   score: Score | null;
-  quick: Score | null;
-  /** Generation t/s at `speedDepth`, from llama-bench or the chat benchmark. */
+  /** Chat-benchmark decode t/s under default sampling. */
   speed?: MetricRow;
   promptSpeed?: MetricRow;
   vram?: MetricRow;
   allowance: number | null;
   allowanceCapped: boolean;
-  issuesPerNight: number | null;
   throttled: boolean;
 };
 
@@ -310,22 +266,16 @@ export type ScoredConfig = {
 function evalScores(run: RunSummary | null): Record<string, BenchScore> {
   const out: Record<string, BenchScore> = {};
   for (const e of run?.evals ?? []) {
-    const bench = byKey.get(e.task);
-    if (!bench) continue;
     const value = e.value * 100;
-    out[e.task] = { value, stderr: e.stderr != null ? e.stderr * 100 : binomialStderr(value, e.n_tasks ?? bench.n) };
+    out[e.task] = { value, stderr: e.stderr != null ? e.stderr * 100 : e.n_tasks ? binomialStderr(value, e.n_tasks) : 0 };
   }
   return out;
 }
 
-/**
- * Generation speed by depth for the allowance, preferring llama-bench's depth ladder. Without one, the chat
- * benchmark's default-sampling decode speed stands in: it is how the config serves chat.
- */
+/** Generation speed by depth for the allowance: the chat benchmark's default-sampling decode speed. */
 function speedPoints(cfg: ConfigView): SpeedPoint[] {
-  const [run, key, method] = cfg.speed ? [cfg.speed, 'tg_tps', 'llama-bench'] : [cfg.chat, 'decode_tps', 'http-sampled'];
-  return (run?.metrics ?? [])
-    .filter((m) => m.key === key && m.method === method)
+  return (cfg.chat?.metrics ?? [])
+    .filter((m) => m.key === 'decode_tps' && m.method === 'http-sampled')
     .map((m) => ({ depth: m.depth, tps: m.value }));
 }
 
@@ -344,36 +294,24 @@ export function scoredConfigs(models: ModelView[]): ScoredConfig[] {
       if (!quickRun && !deepRun) continue;
       const deepUsable = deepRun && !deepRun.throttled ? deepRun : null;
       const scores = { ...evalScores(quickRun), ...evalScores(deepUsable) };
-      const speedRun = cfg.speed ?? cfg.chat;
-      const depths = depthsFor(cfg.speed, 'tg_tps');
-      const deepest = depths.at(-1);
-      const speed = deepest != null
-        ? pick(cfg.speed, 'tg_tps', { method: 'llama-bench', depth: deepest })
-        : pick(cfg.chat, 'decode_tps', { method: 'http-sampled' });
-      const promptSpeed = cfg.speed
-        ? pick(cfg.speed, 'pp_tps', { method: 'llama-bench', depth: 0 })
-        : pick(cfg.chat, 'prefill_tps', { method: 'http-sampled' });
+      const speed = pick(cfg.chat, 'decode_tps', { method: 'http-sampled' });
+      const promptSpeed = pick(cfg.chat, 'prefill_tps', { method: 'http-sampled' });
       const ctx = Number(cfg.params.ctx ?? 0);
       const points = speedPoints(cfg);
       const rawAllowance =
         promptSpeed && points.length && ctx
           ? allowance({ pp0: promptSpeed.value, tg: points, ctx, promptTokens: HEADLINE_PROMPT_TOKENS, limitS: QUICK_LIMIT_S })
           : null;
-      const secondsPerIssue = pick(deepUsable, 'eval_seconds_per_task', { method: 'swebench_verified' });
-      const resolved = scores.swebench_verified?.value;
       out.push({
         m,
         cfg,
         scores,
         score: score(scores),
-        quick: quickScore(scores),
         speed,
         promptSpeed,
-        vram: pick(speedRun, 'vram_peak_mb', { method: cfg.speed ? 'llama-bench' : 'http' }),
+        vram: pick(cfg.chat, 'vram_peak_mb', { method: 'http' }),
         allowance: rawAllowance,
         allowanceCapped: rawAllowance != null && rawAllowance === ctx - HEADLINE_PROMPT_TOKENS,
-        issuesPerNight:
-          secondsPerIssue && resolved != null ? issuesPerNight(secondsPerIssue.value / 60, resolved) : null,
         throttled: !!(quickRun?.throttled || deepRun?.throttled),
       });
     }
@@ -381,30 +319,30 @@ export function scoredConfigs(models: ModelView[]): ScoredConfig[] {
   return out;
 }
 
-/** A config whose latest llama-bench run may feed headline numbers: it exists and wasn't throttled. */
-export function isUsable(cfg: ConfigView): boolean {
-  return !!cfg.speed && !cfg.speed.throttled;
+/** Every benchmark any of these configs has a result for, in key order. */
+export function benchmarkKeys(scored: ScoredConfig[]): string[] {
+  return [...new Set(scored.flatMap((s) => Object.keys(s.scores)))].sort();
 }
 
-/** The same for the chat benchmark. */
+/** Only a config with a result for every benchmark is ranked. */
+export function hasEvery(s: ScoredConfig, benchmarks: string[]): boolean {
+  return benchmarks.every((key) => s.scores[key]);
+}
+
+/** A config whose latest chat benchmark may feed headline numbers: it exists and wasn't throttled. */
 export function isChatUsable(cfg: ConfigView): boolean {
   return !!cfg.chat && !cfg.chat.throttled;
 }
 
-/** A config with any speed numbers: llama-bench, the chat benchmark, or both. */
 export function hasSpeed(cfg: ConfigView): boolean {
-  return !!(cfg.speed || cfg.chat);
+  return !!cfg.chat;
 }
 
-/**
- * The config that represents a model: non-throttled first, then fastest chat generation where it was
- * measured, then fastest llama-bench generation at empty context.
- */
+/** The config that represents a model: non-throttled first, then fastest chat generation. */
 export function bestConfig(model: ModelView): ConfigView | undefined {
-  const usable = (cfg: ConfigView) => Number(isUsable(cfg) || isChatUsable(cfg));
+  const usable = (cfg: ConfigView) => Number(isChatUsable(cfg));
   const chat = (cfg: ConfigView) => chatHeadline(cfg).decode?.value ?? -1;
-  const tg0 = (cfg: ConfigView) => headline(cfg).tg0?.value ?? -1;
-  return [...model.configs].sort((a, b) => usable(b) - usable(a) || chat(b) - chat(a) || tg0(b) - tg0(a))[0];
+  return [...model.configs].sort((a, b) => usable(b) - usable(a) || chat(b) - chat(a))[0];
 }
 
 export type Highlight = { m: ModelView; cfg: ConfigView; metric: MetricRow };
@@ -412,26 +350,12 @@ export type Highlight = { m: ModelView; cfg: ConfigView; metric: MetricRow };
 export type SiteSummary = {
   models: number;
   configs: number;
-  /** Fastest chat generation: the chat benchmark under default sampling, comparable across engines. */
+  /** Fastest chat generation: the chat benchmark under default sampling. */
   fastestChat?: Highlight;
-  /** Fastest llama-bench generation at empty context (llama.cpp only). */
-  fastest?: Highlight;
-  deepest?: Highlight;
-  /** Tokens per joule, from the chat benchmark when any config has one, otherwise from llama-bench. */
   efficient?: Highlight;
 };
 
-/** The homepage's lead speed tile, which compares like with like: the chat benchmark across engines when there is one. */
-export function leadSpeed(summary: SiteSummary): { label: string; x: Highlight } | undefined {
-  if (summary.fastestChat) return { label: 'Fastest chat generation', x: summary.fastestChat };
-  if (summary.fastest) return { label: 'Fastest generation', x: summary.fastest };
-  return undefined;
-}
-
-/**
- * Homepage headline numbers. Throttled runs never count, and each highlight compares one method only:
- * chat-benchmark numbers with each other, llama-bench numbers with each other.
- */
+/** Homepage headline numbers. Throttled runs never count. */
 export function siteSummary(models: ModelView[]): SiteSummary {
   const all = models.flatMap((m) => m.configs.map((cfg) => ({ m, cfg })));
   const best = (
@@ -442,16 +366,11 @@ export function siteSummary(models: ModelView[]): SiteSummary {
       .map((x) => ({ ...x, metric: metric(x) }))
       .filter((x): x is Highlight => x.metric !== undefined)
       .sort((a, b) => b.metric.value - a.metric.value)[0];
-  const bench = all.filter((x) => isUsable(x.cfg));
   const chat = all.filter((x) => isChatUsable(x.cfg));
-  const deepest = Math.max(0, ...bench.flatMap((x) => depthsFor(x.cfg.speed, 'tg_tps')));
-  const efficientChat = best(chat, (x) => chatHeadline(x.cfg).tokJ);
   return {
     models: models.filter((m) => m.configs.some(hasSpeed)).length,
     configs: all.filter((x) => hasSpeed(x.cfg)).length,
     fastestChat: best(chat, (x) => chatHeadline(x.cfg).decode),
-    fastest: best(bench, (x) => headline(x.cfg).tg0),
-    deepest: deepest > 0 ? best(bench, (x) => pick(x.cfg.speed, 'tg_tps', { method: 'llama-bench', depth: deepest })) : undefined,
-    efficient: efficientChat ?? best(bench, (x) => headline(x.cfg).tokJ),
+    efficient: best(chat, (x) => chatHeadline(x.cfg).tokJ),
   };
 }
