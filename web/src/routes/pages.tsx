@@ -3,7 +3,7 @@ import type { Db } from '../db.ts';
 import { DASH, date, depthLabel, engineLabel, gb, methodLabel, num, testLabel } from '../format.ts';
 import {
   CHAT_COHORTS, HEADLINE_PROMPT_TOKENS, bestConfig, chatHeadline, depthsFor, getHardware, getHosted, getModel, getModels,
-  getPause, getRun, hasSpeed, headline, pick, scoredConfigs, siteSummary,
+  getPause, getRun, hasSpeed, headline, leadSpeed, pick, scoredConfigs, siteSummary,
   type ChatHeadline, type ConfigView, type EvalRow, type Headline, type MetricRow, type ModelView, type RunSummary, type ScoredConfig,
 } from '../queries.ts';
 import { BENCHMARKS, CATEGORIES, byKey, rank } from '../scoring.ts';
@@ -161,10 +161,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const { chatUrl } = siteConfig();
     const modelLink = (x?: { m: ModelView; cfg: ConfigView }) => x && <a href={modelUrl(x.m, x.cfg)}>{x.m.name}</a>;
     const withEngine = (x: { m: ModelView; cfg: ConfigView }) => <>{modelLink(x)} · {engineLabel(x.m.engine)}</>;
-    // The lead speed tile compares like with like: the chat benchmark across engines when there is one.
-    const lead = summary.fastestChat
-      ? { label: 'Fastest chat generation', x: summary.fastestChat }
-      : summary.fastest && { label: 'Fastest generation', x: summary.fastest };
+    const lead = leadSpeed(summary);
 
     // Capability leads once a config has all six benchmarks; until then the speed tiles stand.
     const ranked = scoredConfigs(models).filter((s) => s.score);
