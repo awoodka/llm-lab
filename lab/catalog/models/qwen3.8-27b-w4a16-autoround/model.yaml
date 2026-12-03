@@ -1,0 +1,18 @@
+slug: qwen3.8-27b-w4a16-autoround
+name: Qwen3.8 27B W4A16 AutoRound
+base: qwen3.8-27b
+engine: vllm
+format: safetensors
+quant: W4A16
+source:
+  repo: dbirks/Qwen3.8-27B-W4A16-AutoRound
+  revision: 1f05c441c4e64ae0549de44fa9ea5a6d43610314
+  path: models/Qwen3.8-27B-W4A16-AutoRound
+artifacts:
+  prepared_by: syv-ai/qwen38-27b-rtx3090@bae2023ffc98753d337d2d2041784a277599a4c4 prepare/quant_lm_head.py quant_embed.py quant_mtp.py build_draft_vocab.py
+  shard7_sha256: ce55d80ec123bac872f2ff27eb39b2c11d50ede0b0e272656738b628b7f496a9
+  extra_tensors_sha256: e565c3067489d0836375a0e7671d488b83c4fe03afdd37e55957320a326ac39b
+notes: Qwen's Qwen3.8 27B, quantized to 4-bit weights by dbirks (AutoRound), as the
+  syv-ai/qwen38-27b-rtx3090 setup prepares it to fit 24 GB. Its lm_head, embeddings and
+  multi-token-prediction head are requantized to int8 in place. It has none of the fast
+  variant's int4 lm_head and drafter shards. It serves on syv-ai's patched vLLM 0.28.0.

@@ -36,7 +36,7 @@ Every model runs on vLLM, configured for a single user.
 | 1 | Rebuild hosting at 350 W on the new host | Done. `64k-dflash2` is promoted and answered a real chat request. `lab-recover.timer` is on and linger is enabled. |
 | 2 | Remove llama.cpp and the old benchmarks | Done on `rework/integration`. Lab and web tests pass. |
 | 3 | LiveBench v1 with a fixed cap | Next. Steps below. |
-| 4 | A generic single-user vLLM launcher with LoRA support | Not started. It serves any model, not only Qwen3.8. It runs 2 to 4 slots, because Open WebUI sends background requests (titles, tags) beside the chat. |
+| 4 | A generic single-user vLLM launcher with LoRA support | Built on `rework/launcher`, not run. A config without a `launcher` renders a plain `vllm serve` from the pinned venv: 4 slots by default, because Open WebUI sends background requests (titles, tags) beside the chat, and LoRA adapters served under their own ids. The comparison arms are catalog configs: `qwen3.8-27b-w4a16-autoround/64k-nospec` (the launcher's `SPEC=off`) and `qwen3.8-27b-w4a16-autoround/64k-dflash2`. |
 | 5 | Lab mode | Not started. Switching the chat off persists until it is switched back on. The site shows the reason, for example "training". |
 
 ### Step 3 in order

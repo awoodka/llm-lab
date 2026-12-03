@@ -82,7 +82,7 @@ Qwen3.8 spends its thinking.
 ```
 ~/qwen-serving -> ~/qwen-serving-bae2023      the pin; an upgrade is a NEW clone, venv and config slug, then a symlink flip
   venv/                                       its own uv venv (Python 3.12); the GPU host itself stays free of torch
-  single-user/start_qwen.sh                   the launcher; the lab sets every knob as an env var and never calls `vllm serve`
+  single-user/start_qwen.sh                   the Qwen3.8 launcher; the lab sets every knob as an env var
   models/ -> <models disk>/qwen-serving/models  the W4A16 weights and the DFlash2 draft
 ~/qwen-serving-<sha7>                         another pinned commit's own clone and venv, e.g. the fork
 ```
@@ -100,6 +100,34 @@ Qwen3.8 spends its thinking.
   `~/.cache/vllm/torch_compile_cache` or `~/.cache/flashinfer` — an env change already recompiles what it must.
 - VRAM is preallocated (`gpu_util`, a fixed KV pool), so the card must be empty before boot. `lab gpu run` takes the
   lock, pauses chat, runs a command in its own process group and restores chat afterwards.
+
+### Any model: plain `vllm serve`
+
+A config without a `launcher` is a plain `vllm serve` that the lab renders itself. It runs the `vllm` of the pinned
+checkout's venv (`launcher_commit` picks the checkout, as above), so every model shares one patched vLLM. Every flag
+is rendered from the config, so vLLM's defaults never leak in. The single-user defaults are 4 slots, because Open
+WebUI sends title and tag requests beside the chat, and prefix caching on. `ctx` and `gpu_util` have no default.
+
+```yaml
+params:
+  launcher_commit: bae2023ffc98753d337d2d2041784a277599a4c4
+  ctx: 32768                  # --max-model-len
+  gpu_util: 0.5               # --gpu-memory-utilization
+  max_seqs: 4                 # --max-num-seqs (default)
+  reasoning_parser: qwen3     # optional
+  tool_parser: hermes         # optional: --enable-auto-tool-choice --tool-call-parser
+  lora:                       # optional: OpenAI model id -> adapter
+    my-finetune:
+      path: my-finetune       # relative to $LAB_MODELS/adapters, or LAB_ADAPTERS
+      sha256: <sha256 of adapter_model.safetensors>
+  max_lora_rank: 16
+```
+
+`lab config show <ref> --cmd` prints the command. Each adapter is served beside the base under its own id, so the chat
+picks a fine-tune by name. An adapter's `sha256` is part of the config hash, the way the weights' revision is, and the
+launch refuses an adapter whose bytes differ or whose rank is above `max_lora_rank`. LoRA is on this path only; the
+Qwen3.8 launcher's DFlash2 path has not been tried with adapters. `lab bench` still expects one served id, so it
+refuses a config with adapters.
 
 ```sh
 uv run lab bench qwen3.8-27b-w4a16-autoround-fast/64k-dflash2

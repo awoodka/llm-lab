@@ -9,13 +9,15 @@ A config is referenced as "<model>/<config>".
 
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_validator
 
 from lab import paths
 from lab.schema import BaseModelInfo, ModelInfo, canonical_hash
+
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
 class Strict(BaseModel):
@@ -75,15 +77,64 @@ class VllmParams(Strict):
     extra_args: list[str] = Field(default_factory=list)
 
 
+class Adapter(Strict):
+    """A LoRA adapter, identified the way weights are: where it is and what its bytes are."""
+
+    path: str  # adapter directory; a relative path is relative to paths.ADAPTERS
+    sha256: str  # of adapter_model.safetensors, checked before every launch
+
+
+class ServeParams(Strict):
+    """Plain `vllm serve` for any model, from the pinned checkout's venv. Every flag is rendered, so vLLM's
+    defaults never leak in. Single-user: a few slots, because Open WebUI sends titles and tags beside the chat."""
+
+    launcher_commit: str  # the qwen-serving checkout whose venv/bin/vllm runs this config
+    ctx: int  # --max-model-len
+    gpu_util: float  # --gpu-memory-utilization
+    max_seqs: int = 4  # --max-num-seqs
+    max_batched_tokens: int = 2048  # --max-num-batched-tokens
+    prefix_cache: bool = True  # --enable-prefix-caching / --no-enable-prefix-caching
+    dtype: str = "auto"
+    kv_cache_dtype: str = "auto"
+    load_format: str = "auto"
+    reasoning_parser: str | None = None  # --reasoning-parser
+    tool_parser: str | None = None  # --enable-auto-tool-choice --tool-call-parser
+    #: OpenAI model id -> adapter. Each is served beside the base under its own id.
+    lora: dict[str, Adapter] = Field(default_factory=dict)
+    max_lora_rank: int = 16  # --max-lora-rank, rendered only with adapters
+    env: dict[str, str] = Field(default_factory=dict)
+    extra_args: list[str] = Field(default_factory=list)
+
+    @field_validator("lora")
+    @classmethod
+    def _adapter_ids(cls, v: dict[str, Adapter]) -> dict[str, Adapter]:
+        if bad := [n for n in v if not SLUG_RE.match(n)]:
+            raise ValueError(f"adapter ids must match {SLUG_RE.pattern}: {bad}")
+        return v
+
+    @property
+    def tools(self) -> bool:
+        return self.tool_parser is not None
+
+
+def _launch_kind(v: Any) -> str:
+    """A config with a `launcher` runs the syv-ai script; any other is a plain `vllm serve`."""
+    if isinstance(v, dict):
+        return "stack" if "launcher" in v else "serve"
+    return "stack" if isinstance(v, VllmParams) else "serve"
+
+
+LaunchParams = Annotated[
+    Annotated[VllmParams, Tag("stack")] | Annotated[ServeParams, Tag("serve")], Discriminator(_launch_kind)
+]
+
+
 class ConfigSpec(Strict):
     slug: str
     name: str
     notes: str | None = None
-    params: VllmParams
+    params: LaunchParams
     eval_overrides: dict[str, Any] = Field(default_factory=dict)
-
-
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
 def _load_yaml(path: Path) -> dict:
@@ -181,7 +232,7 @@ def list_configs(model_slug: str) -> list[ConfigSpec]:
 
 
 def config_hash(model: ModelSpec, cfg: ConfigSpec) -> str:
-    """Identity of what was measured: weights (slug + revision) + every knob."""
+    """Identity of what was measured: weights (slug + revision) + every knob, adapters' sha256 included."""
     identity = {"model": model.slug, "revision": model.source.revision, "params": cfg.params.model_dump(mode="json")}
     if model.artifacts:
         identity["artifacts"] = model.artifacts

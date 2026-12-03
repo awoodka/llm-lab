@@ -23,6 +23,8 @@ def _default_models_dir() -> Path:
 MODELS = Path(os.environ.get("LAB_MODELS", _default_models_dir()))
 REFS = MODELS / "refs"
 DATASETS = MODELS / "datasets"
+#: LoRA adapters a config serves; a config's relative adapter path is relative to this.
+ADAPTERS = Path(os.environ.get("LAB_ADAPTERS", MODELS / "adapters"))
 
 # flashinfer JIT-compiles kernels on the first boot of a config and finds the toolkit through CUDA_HOME, or
 # else through `which nvcc`. /usr/bin/nvcc is a symlink and nvcc takes its root from the path it was called by,
