@@ -1,8 +1,4 @@
-"""The six benchmarks, by the keys the site scores them under (web/src/scoring.ts).
-
-Changing a key, a category or a tier here means changing it there: the site groups, weights and ranks
-published results by these exact strings.
-"""
+"""The benchmarks `lab eval` can run, by the keys their published results carry."""
 
 from dataclasses import dataclass
 from typing import Literal
@@ -22,18 +18,9 @@ class Benchmark:
     metric: str
     #: Samples per task. More than one only where the metric is a mean over attempts.
     attempts: int = 1
-    #: Runs the model's own output as code, so it needs a sandbox rather than just a grader.
-    sandboxed: bool = False
 
 
-BENCHMARKS: list[Benchmark] = [
-    Benchmark("livecodebench", "LiveCodeBench", "coding", "quick", 100, "pass@1", sandboxed=True),
-    Benchmark("swebench_verified", "SWE-bench Verified", "coding", "deep", 30, "resolved", sandboxed=True),
-    Benchmark("bfcl", "BFCL", "agents", "quick", 400, "accuracy"),
-    Benchmark("terminal_bench", "Terminal-Bench", "agents", "deep", 30, "resolved", sandboxed=True),
-    Benchmark("gpqa_diamond", "GPQA Diamond", "reasoning", "quick", 198, "accuracy"),
-    Benchmark("aime_2025", "AIME 2025", "reasoning", "quick", 30, "mean accuracy", attempts=4),
-]
+BENCHMARKS: list[Benchmark] = []
 
 BY_KEY = {b.key: b for b in BENCHMARKS}
 

@@ -5,46 +5,10 @@
  * their standard errors arrive from the lab as fractions (0-1); everything here works in percent.
  */
 
-export type CategoryKey = 'coding' | 'agents' | 'reasoning';
-
-export const CATEGORIES: { key: CategoryKey; name: string; weight: number }[] = [
-  { key: 'coding', name: 'Coding', weight: 0.5 },
-  { key: 'agents', name: 'Agents & tools', weight: 0.3 },
-  { key: 'reasoning', name: 'Reasoning', weight: 0.2 },
-];
-
-export type Tier = 'quick' | 'deep';
-
-export type Benchmark = {
-  key: string;
-  name: string;
-  category: CategoryKey;
-  tier: Tier;
-  /** Unit the standard error is over: problems, cases, questions or tasks. */
-  n: number;
-  size: string;
-  metric: string;
-};
-
-/** The lab publishes eval results under these task keys. */
-export const BENCHMARKS: Benchmark[] = [
-  { key: 'livecodebench', name: 'LiveCodeBench', category: 'coding', tier: 'quick', n: 100, size: '100 problems', metric: 'pass@1' },
-  { key: 'swebench_verified', name: 'SWE-bench Verified', category: 'coding', tier: 'deep', n: 30, size: '30 issues', metric: 'resolved' },
-  { key: 'bfcl', name: 'BFCL', category: 'agents', tier: 'quick', n: 400, size: '400 cases', metric: 'accuracy' },
-  { key: 'terminal_bench', name: 'Terminal-Bench', category: 'agents', tier: 'deep', n: 30, size: '30 tasks', metric: 'resolved' },
-  { key: 'gpqa_diamond', name: 'GPQA Diamond', category: 'reasoning', tier: 'quick', n: 198, size: '198 questions', metric: 'accuracy' },
-  { key: 'aime_2025', name: 'AIME 2025', category: 'reasoning', tier: 'quick', n: 30, size: '30 problems × 4 attempts', metric: 'mean accuracy' },
-];
-
-export const QUICK_BENCHMARKS = BENCHMARKS.filter((b) => b.tier === 'quick');
-export const byKey = new Map(BENCHMARKS.map((b) => [b.key, b]));
-
 /** One benchmark result in percent. */
 export type BenchScore = { value: number; stderr: number };
 
-export type CategoryScore = { key: CategoryKey; name: string; weight: number; mean: number; stderr: number; benchmarks: string[] };
-
-export type Score = { value: number; stderr: number; categories: CategoryScore[] };
+export type Score = { value: number; stderr: number };
 
 /** Binomial standard error in percent, for a benchmark without one of its own. */
 export function binomialStderr(valuePercent: number, n: number): number {
@@ -52,32 +16,13 @@ export function binomialStderr(valuePercent: number, n: number): number {
   return Math.sqrt((p * (1 - p)) / n) * 100;
 }
 
-/**
- * Weighted geometric mean of the category means, with its standard error by the delta method.
- *
- * Geometric so that weakness in one category pulls the whole score down. Returns null unless every
- * benchmark in `benchmarks` has a score.
- */
-export function score(scores: Record<string, BenchScore>, benchmarks: Benchmark[] = BENCHMARKS): Score | null {
-  if (!benchmarks.every((b) => scores[b.key] != null)) return null;
-  const categories: CategoryScore[] = [];
-  for (const cat of CATEGORIES) {
-    const bs = benchmarks.filter((b) => b.category === cat.key);
-    if (bs.length === 0) continue;
-    const mean = bs.reduce((sum, b) => sum + scores[b.key].value, 0) / bs.length;
-    const stderr = Math.sqrt(bs.reduce((sum, b) => sum + scores[b.key].stderr ** 2, 0)) / bs.length;
-    categories.push({ ...cat, mean, stderr, benchmarks: bs.map((b) => b.key) });
-  }
-  const totalWeight = categories.reduce((sum, c) => sum + c.weight, 0);
-  // A category mean of 0 would make the log diverge; 1% is the floor the plan sets.
-  const value = Math.exp(categories.reduce((sum, c) => sum + (c.weight / totalWeight) * Math.log(Math.max(c.mean, 1)), 0));
-  const stderr = value * Math.sqrt(categories.reduce((sum, c) => sum + ((c.weight / totalWeight) * c.stderr / Math.max(c.mean, 1)) ** 2, 0));
-  return { value, stderr, categories };
-}
-
-/** The same formula over the quick-tier benchmarks, so a config can be compared before its deep runs. */
-export function quickScore(scores: Record<string, BenchScore>): Score | null {
-  return score(scores, QUICK_BENCHMARKS);
+/** Mean of the benchmark scores, with the standard error carried through from each. Null when there are none. */
+export function score(scores: Record<string, BenchScore>): Score | null {
+  const all = Object.values(scores);
+  if (all.length === 0) return null;
+  const value = all.reduce((sum, s) => sum + s.value, 0) / all.length;
+  const stderr = Math.sqrt(all.reduce((sum, s) => sum + s.stderr ** 2, 0)) / all.length;
+  return { value, stderr };
 }
 
 export type Ranked<T> = T & { rank: number; rankLabel: string; tiedWith: string[] };
@@ -149,10 +94,4 @@ export function allowance({ pp0, tg, ctx, promptTokens, limitS }: AllowanceInput
   const contextLeft = ctx - promptTokens;
   if (contextLeft <= 0) return 0;
   return Math.max(0, Math.min(Math.floor(secondsLeft * tgAtDepth(tg, promptTokens)), contextLeft));
-}
-
-/** Issues a config could fix overnight at its measured pace. */
-export function issuesPerNight(meanMinutesPerIssue: number, resolvedRatePercent: number, nightMinutes = 480): number | null {
-  if (!meanMinutesPerIssue || meanMinutesPerIssue <= 0) return null;
-  return Math.round((nightMinutes / meanMinutesPerIssue) * (resolvedRatePercent / 100));
 }

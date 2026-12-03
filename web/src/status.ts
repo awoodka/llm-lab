@@ -23,7 +23,7 @@ export function modelProbe(url: string | undefined, fetchImpl: typeof fetch = fe
       .then(
         async (res): Promise<Probe> => {
           await res.body?.cancel().catch(() => {});
-          // llama-server answers 503 while it loads the model; tailscale serve answers 502 when it isn't running.
+          // The model server answers 503 while it loads the model; tailscale serve answers 502 when it isn't running.
           return res.ok ? 'up' : res.status === 503 ? 'starting' : 'offline';
         },
         (): Probe => 'offline',

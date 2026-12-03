@@ -16,9 +16,9 @@ DEEP_LIMIT_S = 1200.0
 #: The prompt size the site quotes one allowance for, so configs are comparable at a glance.
 HEADLINE_PROMPT_TOKENS = 8000
 
-#: Speed keys, in the order they're preferred. `decode_tps`/`prefill_tps` come from the HTTP chat benchmark.
-TG_KEYS = ("tg_tps", "decode_tps")
-PP_KEYS = ("pp_tps", "prefill_tps")
+#: Speed keys from the HTTP chat benchmark.
+TG_KEYS = ("decode_tps",)
+PP_KEYS = ("prefill_tps",)
 
 
 class NoSpeedRun(RuntimeError):
@@ -116,7 +116,7 @@ class Allowance:
 
 
 def _points(bundle: RunBundle, keys: tuple[str, ...]) -> list[SpeedPoint]:
-    """One point per depth, taking the first key that measured it (llama-bench before HTTP)."""
+    """One point per depth, taking the first key that measured it."""
     by_depth: dict[int, SpeedPoint] = {}
     for key in keys:
         for m in bundle.metrics:

@@ -80,7 +80,6 @@ def start_run(
             started_at=now_iso(),
             lab_version=lab_version(),
             cli_args=cli_args,
-            raw={"bench": cfg.bench.model_dump(mode="json")},
         ),
     )
     rd.save(bundle)

@@ -133,7 +133,7 @@ def test_nothing_is_reported_when_no_model_was_hosted(monkeypatch):
     assert not [c for c in calls if isinstance(c, tuple)]
 
 
-@pytest.mark.parametrize("payload", ['{"cmd": "llama-server -m /mnt/models/hf/x.gguf"}', '{"cwd": "/home/alex/llama.cpp"}'])
+@pytest.mark.parametrize("payload", ['{"cmd": "vllm serve /mnt/models/hf/x"}', '{"cwd": "/home/alex/qwen-serving"}'])
 def test_publish_rejects_local_paths(payload):
     with pytest.raises(publish.PublishError, match="local path"):
         publish.check_no_local_paths(json.loads(payload))
@@ -141,7 +141,7 @@ def test_publish_rejects_local_paths(payload):
 
 def test_publish_allows_file_names_and_urls():
     publish.check_no_local_paths(
-        {"cmd": "llama-server -m gemma-3-4b-it-Q4_K_M.gguf", "src": "https://huggingface.co/home/x", "repo": "ggml-org/gemma-3-4b-it-GGUF"}
+        {"cmd": "vllm serve Qwen3.8-27B-W4A16-AutoRound", "src": "https://huggingface.co/home/x", "repo": "dbirks/Qwen3.8-27B-W4A16-AutoRound"}
     )
 
 

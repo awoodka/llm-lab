@@ -25,8 +25,6 @@ class Warmup:
 
     seconds: float
     replies: int
-    #: Whether a tool request came back as a real tool call. None when tools weren't probed.
-    tool_calls: bool | None = None
 
 
 class ServerDialect(Protocol):
@@ -48,11 +46,11 @@ class ServerDialect(Protocol):
         """Request fields that keep one task's prompt cache to itself. {} when the server can't share one."""
         ...
 
-    def warmup(self, client: httpx.Client, upstream: str, model_id: str, *, tools: bool) -> Warmup:
-        """Spend the first request's one-off costs before the clock matters, and prove tool calls work."""
+    def warmup(self, client: httpx.Client, upstream: str, model_id: str) -> Warmup:
+        """Spend the first request's one-off costs before the clock matters."""
         ...
 
-    def props(self, client: httpx.Client, upstream: str, warmup: Warmup | None = None) -> dict[str, Any]:
+    def props(self, client: httpx.Client, upstream: str) -> dict[str, Any]:
         """How the live server is set up, for the run's record. Never a local path: runs publish file names."""
         ...
 
@@ -95,10 +93,6 @@ class Engine(Protocol):
 def get_engine(name: str, cfg: ConfigSpec | None = None) -> Engine:
     """The engine a model runs on. For vLLM, pass the config: it launches from the checkout its pinned
     commit resolves to (lab.engines.vllm.checkout_for)."""
-    if name == "llama.cpp":
-        from lab.engines.llamacpp import LlamaCpp
-
-        return LlamaCpp()
     if name == "vllm":
         from lab.engines.vllm import Vllm, checkout_for
 

@@ -23,7 +23,7 @@ export const ModelInfo = z.object({
   slug: z.string(),
   name: z.string(),
   base: z.string(),
-  engine: z.enum(['llama.cpp', 'exllamav3', 'vllm']),
+  engine: z.enum(['vllm']),
   format: z.string(),
   quant: z.string(),
   bpw: optNum,

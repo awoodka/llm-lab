@@ -5,11 +5,12 @@ import pytest
 from typer.testing import CliRunner
 
 from lab import catalog, cli, paths, publish
-from lab.catalog import ConfigSpec, ModelSpec, Params, Source
+from lab.catalog import ConfigSpec, ModelSpec, Source, VllmParams
+from lab.engines.vllm import Vllm
 from lab.gpu import hosted
 from lab.gpu.power import PowerLimitTooHigh
 
-OLD, NEW = "old-q4_k_m-gguf/c", "new-q4_k_m-gguf/c"
+OLD, NEW = "old-w4a16/c", "new-w4a16/c"
 
 
 @pytest.fixture
@@ -17,11 +18,13 @@ def calls(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "CATALOG", tmp_path / "catalog")
     monkeypatch.setattr(paths, "HOSTED_SH", tmp_path / "hosted.sh")
     monkeypatch.setattr(paths, "HOSTED_JSON", tmp_path / "hosted.json")
+    monkeypatch.setattr(paths, "QWEN_SERVING", tmp_path / "qwen-serving")
     monkeypatch.setattr(hosted, "PAUSED_BY", tmp_path / "paused_by.json")
+    monkeypatch.setattr(Vllm, "check_checkout", lambda self, p: None)
     for ref in (OLD, NEW):
         slug = ref.split("/")[0]
-        catalog.save_model(ModelSpec(slug=slug, name=slug, base="b", quant="Q4_K_M", source=Source(path=f"/models/{slug}.gguf")))
-        catalog.save_config(slug, ConfigSpec(slug="c", name="c", params=Params()))
+        catalog.save_model(ModelSpec(slug=slug, name=slug, base="b", quant="W4A16", source=Source(path=f"/models/{slug}")))
+        catalog.save_config(slug, ConfigSpec(slug="c", name="c", params=VllmParams(launcher="single-user/start_qwen.sh", launcher_commit="a" * 40)))
     paths.HOSTED_SH.write_text("#!/bin/sh\nexec old\n")
     paths.HOSTED_JSON.write_text(json.dumps({"ref": OLD, "config_hash": "old", "port": 8080}))
 
@@ -59,9 +62,9 @@ def test_promote_switches_the_hosted_model_and_tells_the_site(calls, monkeypatch
     _start_with(monkeypatch, calls, True)
     result = CliRunner().invoke(cli.app, ["promote", NEW])
     assert result.exit_code == 0, result.output
-    assert calls == ["stop", ("pause", True, "starting", NEW), ("start", NEW, 300), "put_hosted", ("pause", False, None, None)]
-    assert json.loads(paths.HOSTED_JSON.read_text())["engine"] == "llama.cpp"
-    assert "/models/new-q4_k_m-gguf.gguf" in paths.HOSTED_SH.read_text()
+    assert calls == ["stop", ("pause", True, "starting", NEW), ("start", NEW, 1500), "put_hosted", ("pause", False, None, None)]
+    assert json.loads(paths.HOSTED_JSON.read_text())["engine"] == "vllm"
+    assert "/models/new-w4a16" in paths.HOSTED_SH.read_text()
 
 
 def test_failed_promote_rolls_back_to_the_previous_model(calls, monkeypatch):
@@ -69,7 +72,7 @@ def test_failed_promote_rolls_back_to_the_previous_model(calls, monkeypatch):
     result = CliRunner().invoke(cli.app, ["promote", NEW])
     assert result.exit_code == 1
     assert f"rolled back to {OLD}, which is healthy again" in result.output
-    assert [c for c in calls if c[0] != "pause"] == ["stop", ("start", NEW, 300), "stop", ("start", OLD, 300)]
+    assert [c for c in calls if c[0] != "pause"] == ["stop", ("start", NEW, 1500), "stop", ("start", OLD, 1500)]
     assert ("pause", True, "starting", OLD) in calls
     assert _hosted_ref() == OLD and paths.HOSTED_SH.read_text() == "#!/bin/sh\nexec old\n"
 
@@ -79,7 +82,7 @@ def test_failed_re_promote_of_the_same_model_just_stops(calls, monkeypatch):
     result = CliRunner().invoke(cli.app, ["promote", OLD])
     assert result.exit_code == 1
     assert "no previous model to roll back to" in result.output
-    assert [c for c in calls if c[0] != "pause"] == ["stop", ("start", OLD, 300), "stop"]
+    assert [c for c in calls if c[0] != "pause"] == ["stop", ("start", OLD, 1500), "stop"]
 
 
 def test_promote_refuses_above_the_power_cap_without_touching_anything(calls, monkeypatch):

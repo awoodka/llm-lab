@@ -95,7 +95,7 @@ def wait_gpu_idle(timeout_s: float = 90) -> None:
         if time.monotonic() > deadline:
             raise GpuBusy(
                 f"{used:.0f} MiB VRAM still in use after stopping the hosted model; "
-                "another GPU process is running (e.g. a manual llama-server in tmux)"
+                "another GPU process is running (e.g. a manual vLLM server in tmux)"
             )
         time.sleep(1)
 

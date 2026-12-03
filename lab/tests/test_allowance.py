@@ -79,28 +79,11 @@ def test_from_speed_bundle_reads_the_depth_ladder_and_reports_its_source(speed_b
     assert raw["tg"][-1] == {"depth": 16384, "tps": 28.2}
 
 
-def test_http_chat_metrics_fill_in_when_llama_bench_did_not_measure_a_depth(speed_bundle):
-    from lab.schema import Metric
-
-    bundle = speed_bundle(
-        metrics=[
-            Metric(key="pp_tps", method="llama-bench", n_prompt=512, value=949, unit="t/s"),
-            Metric(key="tg_tps", method="llama-bench", n_gen=128, value=31.8, unit="t/s"),
-            Metric(key="decode_tps", method="http-sampled", depth=16384, value=27.0, unit="t/s"),
-        ]
-    )
-    a = from_speed_bundle(bundle, limit_s=300)
-    assert [p.depth for p in a.tg] == [0, 16384]
-    assert a.tg[1].tps == 27.0
-
-
 def test_a_vllm_chat_benchmark_sizes_an_allowance(speed_bundle):
-    """vLLM has no llama-bench, so the HTTP chat run is the speed record an allowance is built from."""
     bundle = speed_bundle(metrics=[
         Metric(key="decode_tps", method="http-sampled", value=145.866, unit="t/s", n_gen=1024, concurrency=1),
         Metric(key="prefill_tps", method="http-sampled", value=741.364, unit="t/s", n_gen=1024, concurrency=1),
     ])
-    bundle.model.engine = "vllm"
     a = from_speed_bundle(bundle, limit_s=QUICK_LIMIT_S)
 
     assert a.pp0 == 741.364 and [p.tps for p in a.tg] == [145.866]

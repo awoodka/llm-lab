@@ -97,30 +97,11 @@ class VllmDialect:
         r.raise_for_status()
         return r.json()
 
-    def warmup(self, client: httpx.Client, upstream: str, model_id: str, *, tools: bool) -> Warmup:
-        """Pay the first request's one-off costs, and check that a tool call comes back as a tool call.
-
-        The wrong --tool-call-parser does not fail: the call arrives as ordinary text, which a tool
-        benchmark scores as a model that cannot use tools. Better to find out here than after a tier.
-        """
+    def warmup(self, client: httpx.Client, upstream: str, model_id: str) -> Warmup:
+        """Pay the first request's one-off costs."""
         started = time.monotonic()
-        replies = 0
         self._chat(client, upstream, {"messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 32})
-        replies += 1
-        tool_calls = None
-        if tools:
-            data = self._chat(client, upstream, {
-                "messages": [{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
-                "tools": [{"type": "function", "function": {
-                    "name": "get_weather", "description": "Current weather for a city",
-                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
-                }}],
-                "tool_choice": "auto", "max_tokens": 256,
-            })
-            choice = (data.get("choices") or [{}])[0]
-            tool_calls = bool((choice.get("message") or {}).get("tool_calls")) or choice.get("finish_reason") == "tool_calls"
-            replies += 1
-        return Warmup(seconds=round(time.monotonic() - started, 2), replies=replies, tool_calls=tool_calls)
+        return Warmup(seconds=round(time.monotonic() - started, 2), replies=1)
 
     def _generation_config(self) -> dict[str, Any]:
         """What vLLM will actually sample with: the model's generation config, then the launch's overrides."""
@@ -136,8 +117,8 @@ class VllmDialect:
                 pass
         return {k: gen[k] for k in GENERATION_KEYS if k in gen}
 
-    def props(self, client: httpx.Client, upstream: str, warmup: Warmup | None = None) -> dict[str, Any]:
-        """The /props llama-server would have given, assembled from what vLLM does expose.
+    def props(self, client: httpx.Client, upstream: str) -> dict[str, Any]:
+        """How the server is set up, assembled from what vLLM exposes.
 
         Only the served id and context length are taken from the model card: its `root` is a local path,
         and a run publishes file names, never paths.
@@ -155,10 +136,7 @@ class VllmDialect:
             "total_slots": self.params.max_seqs,
             "build_info": f"vllm {self.build.version}" + (f" ({self.build.commit_sha})" if self.build and self.build.commit_sha else "")
             if self.build else None,
-            "chat_template_caps": {
-                "supports_tools": tools,
-                "supports_tool_calls": bool(warmup.tool_calls) if warmup and warmup.tool_calls is not None else tools,
-            },
+            "chat_template_caps": {"supports_tools": tools, "supports_tool_calls": tools},
         }
 
     def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
@@ -216,7 +194,6 @@ class Vllm:
     # -- server ------------------------------------------------------------------
     def launch_env(self, model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int, weights: str, draft: str | None) -> dict[str, str]:
         p = cfg.params
-        assert isinstance(p, VllmParams)
         extra = ["--served-model-name", f"{model.slug}/{cfg.slug}", "--load-format", p.load_format]
         if not p.prefix_cache:
             extra.append("--no-enable-prefix-caching")
@@ -252,7 +229,6 @@ class Vllm:
 
     def server_argv(self, model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int) -> list[str]:
         p = cfg.params
-        assert isinstance(p, VllmParams)
         self.check_checkout(p)
         weights = str(catalog.resolve_model_path(model))
         draft = str(self.root / p.draft) if p.draft else None
@@ -261,7 +237,6 @@ class Vllm:
 
     def display_command(self, model: ModelSpec, cfg: ConfigSpec) -> str:
         p = cfg.params
-        assert isinstance(p, VllmParams)
         env = self.launch_env(model, cfg, host="127.0.0.1", port=8080, weights=model.source.path or model.slug, draft=p.draft)
         return shlex.join([*(f"{k}={v}" for k, v in env.items()), p.launcher])
 
@@ -275,7 +250,6 @@ class Vllm:
 
     def dialect(self, model: ModelSpec, cfg: ConfigSpec) -> VllmDialect:
         p = cfg.params
-        assert isinstance(p, VllmParams)
         build = None
         try:
             build = self.build_info()

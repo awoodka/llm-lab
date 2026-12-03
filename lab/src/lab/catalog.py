@@ -24,7 +24,6 @@ class Strict(BaseModel):
 
 class Source(Strict):
     repo: str | None = None
-    file: str | None = None  # file within the repo (GGUF) or None for a whole-repo snapshot (EXL3)
     revision: str | None = None
     path: str | None = None  # explicit local path; overrides HF resolution
 
@@ -43,44 +42,14 @@ class ModelSpec(Strict):
     slug: str
     name: str
     base: str
-    engine: Literal["llama.cpp", "exllamav3", "vllm"] = "llama.cpp"
-    format: str = "gguf"
+    engine: Literal["vllm"] = "vllm"
+    format: str = "safetensors"
     quant: str
     bpw: float | None = None
     source: Source
     #: Other pinned inputs the weights were built from (repo@revision, file hashes). Part of config_hash when set.
     artifacts: dict[str, str] | None = None
     notes: str | None = None
-
-
-class SpecDecode(Strict):
-    type: str = "draft-simple"
-    model: str  # model slug of the draft model
-    gpu_layers: int = 999
-    n_max: int = 8
-    cache_type_k: str | None = None
-    cache_type_v: str | None = None
-
-
-class Params(Strict):
-    """Engine-neutral knobs. Every knob is rendered explicitly so engine defaults never leak in."""
-
-    ctx: int = 8192
-    gpu_layers: int = 999
-    flash_attn: Literal["on", "off", "auto"] = "on"
-    cache_type_k: str = "f16"
-    cache_type_v: str = "f16"
-    batch: int = 2048
-    ubatch: int = 512
-    threads: int = 6
-    n_cpu_moe: int = 0
-    parallel: int = 1
-    load_mode: str = "mmap"
-    cache_ram_mib: int = 0
-    spec: SpecDecode | None = None
-    reasoning_format: str | None = None
-    reasoning_budget: int | None = None
-    extra_args: list[str] = Field(default_factory=list)
 
 
 class VllmParams(Strict):
@@ -106,29 +75,15 @@ class VllmParams(Strict):
     extra_args: list[str] = Field(default_factory=list)
 
 
-class BenchSpec(Strict):
-    n_prompt: int = 512
-    n_gen: int = 128
-    depths: list[int] = Field(default_factory=lambda: [0, 4096, 16384])
-    reps: int = 5
-    delay_s: int = 3
-    http_prompt_lengths: list[int] = Field(default_factory=lambda: [512, 4096])
-
-
 class ConfigSpec(Strict):
     slug: str
     name: str
     notes: str | None = None
-    params: Params | VllmParams = Field(default_factory=Params, union_mode="left_to_right")
-    bench: BenchSpec = Field(default_factory=BenchSpec)
+    params: VllmParams
     eval_overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-
-
-def slugify(s: str) -> str:
-    return re.sub(r"[^a-z0-9._-]+", "-", s.lower()).strip("-")
 
 
 def _load_yaml(path: Path) -> dict:
@@ -150,12 +105,6 @@ def load_base(slug: str) -> BaseSpec:
     if not p.is_file():
         raise KeyError(f"unknown base model {slug!r} (expected {p})")
     return BaseSpec.model_validate(_load_yaml(p))
-
-
-def save_base(spec: BaseSpec) -> Path:
-    p = base_path(spec.slug)
-    _dump_yaml(p, spec)
-    return p
 
 
 # -- models ------------------------------------------------------------------
@@ -184,20 +133,17 @@ def list_models() -> list[ModelSpec]:
 
 
 def resolve_model_path(spec: ModelSpec, download: bool = False) -> Path:
-    """Local path to the weights (GGUF file or EXL3 directory)."""
+    """Local path to the weights directory."""
     src = spec.source
     if src.path:
         path = Path(src.path)
         # vLLM weights live in the launcher checkout's models/, so a relative path is relative to that checkout.
-        return path if path.is_absolute() or spec.engine != "vllm" else paths.QWEN_SERVING / path
+        return path if path.is_absolute() else paths.QWEN_SERVING / path
     if not src.repo:
         raise ValueError(f"model {spec.slug} has neither source.path nor source.repo")
-    from huggingface_hub import hf_hub_download, snapshot_download
+    from huggingface_hub import snapshot_download
 
-    kw = dict(repo_id=src.repo, revision=src.revision, local_files_only=not download)
-    if src.file:
-        return Path(hf_hub_download(filename=src.file, **kw))
-    return Path(snapshot_download(**kw))
+    return Path(snapshot_download(repo_id=src.repo, revision=src.revision, local_files_only=not download))
 
 
 # -- configs -----------------------------------------------------------------
@@ -218,10 +164,7 @@ def load_config(ref: str) -> tuple[ModelSpec, ConfigSpec]:
     p = config_path(model_slug, config_slug)
     if not p.is_file():
         raise KeyError(f"unknown config {ref!r} (expected {p})")
-    cfg = ConfigSpec.model_validate(_load_yaml(p))
-    if (model.engine == "vllm") != isinstance(cfg.params, VllmParams):
-        raise ValueError(f"config {ref!r} has {type(cfg.params).__name__} but model {model.slug} runs on {model.engine}")
-    return model, cfg
+    return model, ConfigSpec.model_validate(_load_yaml(p))
 
 
 def save_config(model_slug: str, cfg: ConfigSpec) -> Path:
@@ -261,7 +204,6 @@ def model_info(spec: ModelSpec, file_size_bytes: int | None) -> ModelInfo:
         bpw=spec.bpw,
         file_size_bytes=file_size_bytes,
         source_repo=spec.source.repo,
-        source_file=spec.source.file,
         source_revision=spec.source.revision,
         notes=spec.notes,
     )

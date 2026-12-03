@@ -8,8 +8,8 @@ Timing comes from the stream. TTFT is the first content delta. TPOT spreads the 
 and last content deltas over the server's own token count, never over chunks, because speculative
 decoding sends several tokens per chunk. Decode speed is 1000 / mean TPOT, as in the source repo.
 
-No request may be served from another's prompt cache: vLLM requests carry a fresh cache_salt and
-llama.cpp requests set cache_prompt false. The run fails if a server still reports a cache hit, or
+No request may be served from another's prompt cache: every request carries a fresh cache_salt.
+The run fails if a server still reports a cache hit, or
 streams any reasoning, or answers with fewer than 32 tokens.
 """
 
@@ -102,7 +102,7 @@ def stream_chat(client: httpx.Client, url: str, body: dict) -> dict:
     first = last = None
     parts: list[str] = []
     reasoning_chunks = 0
-    usage = timings = finish = None
+    usage = finish = None
     with client.stream("POST", url, json=body) as r:
         if r.status_code != 200:
             r.read()
@@ -128,7 +128,6 @@ def stream_chat(client: httpx.Client, url: str, body: dict) -> dict:
                     last = now
                 finish = choice.get("finish_reason") or finish
             usage = chunk.get("usage") or usage
-            timings = chunk.get("timings") or timings
     end = clock()
 
     if reasoning_chunks:
@@ -139,8 +138,6 @@ def stream_chat(client: httpx.Client, url: str, body: dict) -> dict:
     if n < MIN_TOKENS or first is None:
         raise BenchError(f"only {n} completion tokens; a reply this short can't be timed")
     cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
-    if timings:
-        cached = max(cached, int(timings.get("cache_n") or 0))
     if cached:
         raise BenchError(f"{cached} prompt tokens came from the prompt cache; every request must be cold")
     tpot_ms = (last - first) * 1000 / (n - 1)
@@ -153,8 +150,6 @@ def stream_chat(client: httpx.Client, url: str, body: dict) -> dict:
         "e2e_s": round(end - t0, 3),
         "finish_reason": finish,
     }
-    if timings and timings.get("predicted_per_second"):
-        record["server_decode_tps"] = round(float(timings["predicted_per_second"]), 2)
     return {"record": record, "text": "".join(parts)}
 
 
@@ -232,15 +227,13 @@ def run_http(ref: str, *, wait: bool, keep_paused: bool, cli_args: str) -> RunDi
     }  # fmt: skip
     (ctx.rd.path / "commands.json").write_text(json.dumps({"server": argv}, indent=2))
     base = f"http://127.0.0.1:{PORT}"
-    is_vllm = engine.name == "vllm"
     tel: Telemetry | None = None
     raw: dict = {"protocol": PROTOCOL, "requests": []}
     metrics: list[Metric] = []
     oom_before = _oom_kills()
     try:
         with exclusive_gpu(f"bench http {ref}", wait=wait, keep_paused=keep_paused):
-            if is_vllm:
-                raw["compile_cache_before"] = _compile_cache_state()
+            raw["compile_cache_before"] = _compile_cache_state()
             tel = Telemetry().start()
             server = ServerProcess(argv, log_path=ctx.rd.logs / "server.log")
             tel.watch_pid = server.pid
@@ -251,7 +244,7 @@ def run_http(ref: str, *, wait: bool, keep_paused: bool, cli_args: str) -> RunDi
                 ids = [m["id"] for m in listed]
                 if ids != [served_id]:
                     raise BenchError(f"server lists {ids}, expected [{served_id!r}]")
-                if is_vllm and listed[0].get("max_model_len") != cfg.params.ctx:
+                if listed[0].get("max_model_len") != cfg.params.ctx:
                     raise BenchError(f"server max_model_len {listed[0].get('max_model_len')} != config ctx {cfg.params.ctx}")
                 raw["server"] = {
                     "cmdline": [strip_paths(a) for a in server.cmdline()],
@@ -282,25 +275,22 @@ def run_http(ref: str, *, wait: bool, keep_paused: bool, cli_args: str) -> RunDi
                     tel.phase("warmup")
                     raw["requests"] += one_pass("warmup", SAMPLED)
                     for method, sampling in COHORTS.items():
-                        before = _scrape(base) if is_vllm else None
+                        before = _scrape(base)
                         tel.phase(method)
                         records = one_pass(method, sampling)
                         tel.end_phase()
-                        counters = None
-                        if before is not None:
-                            after = _scrape(base)
-                            counters = {k: after[k] - before[k] for k in VLLM_COUNTERS}
-                            raw.setdefault("counters", {})[method] = counters
-                            if counters["vllm:prefix_cache_hits_total"] > 0:
-                                raise BenchError(f"{method}: vLLM reports {counters['vllm:prefix_cache_hits_total']:.0f} prefix-cache hit tokens")
+                        after = _scrape(base)
+                        counters = {k: after[k] - before[k] for k in VLLM_COUNTERS}
+                        raw.setdefault("counters", {})[method] = counters
+                        if counters["vllm:prefix_cache_hits_total"] > 0:
+                            raise BenchError(f"{method}: vLLM reports {counters['vllm:prefix_cache_hits_total']:.0f} prefix-cache hit tokens")
                         phase = tel.phases[-1]
                         metrics += cohort_metrics(method, records, phase.energy_j, phase.duration_s, counters)
                         raw["requests"] += records
             finally:
                 tel.stop()
                 server.stop()
-        if is_vllm:
-            raw["boot"] = _boot_facts(ctx.rd.logs / "server.log")
+        raw["boot"] = _boot_facts(ctx.rd.logs / "server.log")
         summary = tel.summary()
         oom = _oom_kills() - oom_before
         metrics += [

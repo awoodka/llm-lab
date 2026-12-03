@@ -1,13 +1,9 @@
 """How a model spent its thinking in an eval run: `lab runs thinking` and `lab runs markers`.
 
 Both read a run's raw/attempts.jsonl and raw/transcripts.jsonl and print aggregates and task ids only,
-never message text: GPQA's authors ask that its questions stay off the web, and nothing printed here should
-make it easy to paste one. `markers` refuses GPQA outright, since even a list of the words a model opens its
-sentences with can carry a question's terms. tests/test_efficiency.py plants a canary in GPQA messages and
-reasoning and checks it never reaches any output.
+never message text.
 
-Reasoning tokens come from, in order: the attempt's own count (the server's usage, recorded since the
-runner kept it), the transcript's usage (LiveCodeBench and BFCL, whose harnesses keep whole conversations),
+Reasoning tokens come from the attempt's own count (the server's usage, recorded since the runner kept it),
 or else the completion tokens, labelled as such. Marker words are counted case-sensitively on word
 boundaries, per 1,000 whitespace-separated words of reasoning text.
 """
@@ -26,8 +22,6 @@ from typing import Any
 DEFAULT_WORDS = ("Wait", "Hmm", "Alternatively", "Actually", "Maybe")
 #: The words the thinking-levers fork penalizes by default (THINK_PENALTY_WORDS).
 PENALTY_SET = ("Wait", "Hmm", "Alternatively")
-#: Benchmarks whose text may not leave the machine in any form, even as word lists.
-NO_TEXT_BENCHMARKS = ("gpqa_diamond",)
 BOOTSTRAP_SAMPLES = 2000
 SENTENCE_START = re.compile(r"(?:^|(?<=[.!?:])\s+|\n+)\s*([A-Z][A-Za-z'-]*)")
 
@@ -45,47 +39,14 @@ class Row:
     seconds: float
     completion_tokens: int
     reasoning_tokens: int
-    reasoning_source: str  # "server", "transcript" or "completion"
+    reasoning_source: str  # "server" or "completion"
     words: int | None = None  # None: the transcript kept no reasoning
     markers: dict[str, int] = field(default_factory=dict)
-    post_answer_share: float | None = None
 
 
 def reasoning_text(reply: dict[str, Any]) -> str | None:
-    """The thinking a transcript kept, or None if it kept none (AIME/GPQA runs before the runner fix)."""
-    transcript = reply.get("transcript")
-    if isinstance(transcript, dict):   # a harness's whole conversation (LiveCodeBench, BFCL)
-        msgs = [m for m in transcript.get("messages") or [] if m.get("role") == "assistant"]
-    elif isinstance(transcript, list):   # request/reply pairs, one per turn
-        msgs = [((turn.get("reply") or {}).get("choices") or [{}])[0].get("message") or {} for turn in transcript]
-    else:   # a single answer (AIME, GPQA)
-        return reply.get("reasoning") or reply.get("reasoning_content") or None
-    parts = [m.get("reasoning") or m.get("reasoning_content") or "" for m in msgs]
-    return "\n".join(p for p in parts if p) or None
-
-
-def _transcript_reasoning_tokens(reply: dict[str, Any]) -> int | None:
-    transcript = reply.get("transcript")
-    if not isinstance(transcript, dict):
-        return None
-    usage = transcript.get("usage")
-    if usage:
-        return (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-    requests = transcript.get("requests") or []
-    counts = [((r.get("usage") or {}).get("completion_tokens_details") or {}).get("reasoning_tokens") for r in requests]
-    return sum(counts) if counts and all(c is not None for c in counts) else None
-
-
-def post_answer_share(text: str, expected: str | None) -> float | None:
-    """AIME only, a heuristic: the share of reasoning words after the first standalone mention of the
-    expected answer. Answers below 10 are skipped, since a bare digit turns up everywhere."""
-    if not text or not expected or not expected.isdigit() or int(expected) < 10:
-        return None
-    m = re.search(rf"(?<![\d.]){re.escape(expected)}(?!\d)", text)
-    if not m:
-        return None
-    total = len(text.split())
-    return len(text[m.end():].split()) / total if total else None
+    """The thinking a transcript kept, or None if it kept none."""
+    return reply.get("reasoning") or reply.get("reasoning_content") or None
 
 
 def load_rows(run_dir: Path, words: tuple[str, ...] = DEFAULT_WORDS) -> list[Row]:
@@ -106,8 +67,6 @@ def load_rows(run_dir: Path, words: tuple[str, ...] = DEFAULT_WORDS) -> list[Row
         reply = t.get("reply") or {}
         if a.get("reasoning_tokens") is not None:
             tokens, source = a["reasoning_tokens"], "server"
-        elif (tt := _transcript_reasoning_tokens(reply)) is not None:
-            tokens, source = tt, "transcript"
         else:
             tokens, source = a.get("completion_tokens") or 0, "completion"
         text = reasoning_text(reply)
@@ -117,8 +76,6 @@ def load_rows(run_dir: Path, words: tuple[str, ...] = DEFAULT_WORDS) -> list[Row
         if text is not None:
             row.words = len(text.split())
             row.markers = {w: len(p.findall(text)) for w, p in patterns.items()}
-            if row.benchmark == "aime_2025" and row.passed:
-                row.post_answer_share = post_answer_share(text, t.get("expected"))
         rows.append(row)
     return rows
 
@@ -151,7 +108,6 @@ def summarize(rows: list[Row], words: tuple[str, ...]) -> dict[str, Any]:
     values = list(scores.values())
     texts = [r for r in used if r.words is not None]
     n_words = sum(r.words or 0 for r in texts)
-    shares = [r.post_answer_share for r in used if r.post_answer_share is not None]
     sources = Counter(r.reasoning_source for r in used)
     seconds = sum(r.seconds for r in used)
     out = {
@@ -170,8 +126,6 @@ def summarize(rows: list[Row], words: tuple[str, ...]) -> dict[str, Any]:
         "markers_per_1k_words": {w: 1000 * sum(r.markers.get(w, 0) for r in texts) / n_words for w in words} if n_words else None,
         "penalty_set_per_1k_words": (1000 * sum(r.markers.get(w, 0) for r in texts for w in PENALTY_SET if w in words) / n_words
                                      if n_words else None),
-        "post_answer_share": statistics.fmean(shares) if shares else None,
-        "post_answer_n": len(shares),
     }
     return out
 
@@ -245,7 +199,7 @@ def render(records: list[dict[str, Any]], words: tuple[str, ...], fmt: str) -> s
 
     has_base = any("vs_baseline_common_tasks" in r for r in records)
     head = ["run", "benchmark", "accuracy", "tasks", "reasoning tokens mean / median", "length stops",
-            "markers /1k words (" + "+".join(PENALTY_SET) + ")", *[f"{w} /1k" for w in words], "tok/s", "post-answer share"]
+            "markers /1k words (" + "+".join(PENALTY_SET) + ")", *[f"{w} /1k" for w in words], "tok/s"]
     if has_base:
         head += ["Δ accuracy [95% CI]", "Δ reasoning tokens [95% CI]", "tokens vs base", "Δ length stops", "net new failures"]
     lines = []
@@ -256,8 +210,7 @@ def render(records: list[dict[str, Any]], words: tuple[str, ...], fmt: str) -> s
                  f"{rec['length_stops']} ({_fmt(rec['length_stop_share'], pct=True)}%)",
                  _fmt(rec["penalty_set_per_1k_words"], digits=2),
                  *[_fmt((rec.get("markers_per_1k_words") or {}).get(w), digits=2) for w in words],
-                 _fmt(rec["tok_s"]),
-                 "-" if rec["post_answer_share"] is None else f"{100 * rec['post_answer_share']:.0f}% (n={rec['post_answer_n']})"]
+                 _fmt(rec["tok_s"])]
         if has_base:
             if "vs_baseline_common_tasks" in rec:
                 d, ci = rec["vs_baseline_accuracy_delta"], rec["vs_baseline_accuracy_delta_ci"]
@@ -285,9 +238,6 @@ def markers_report(run_dir: Path, benchmarks: list[str] | None, top: int = 30) -
     and as a per-attempt mean. The candidates for THINK_PENALTY_WORDS come from here."""
     raw = run_dir / "raw"
     wanted = set(benchmarks or [])
-    refused = sorted(wanted & set(NO_TEXT_BENCHMARKS))
-    if refused:
-        raise ValueError(f"{', '.join(refused)}: no text from this benchmark leaves the machine, not even word lists")
     transcripts = {}
     for line in open(raw / "transcripts.jsonl"):
         if line.strip():
@@ -300,7 +250,7 @@ def markers_report(run_dir: Path, benchmarks: list[str] | None, top: int = 30) -
     excluded = {(b, task) for (b, task, _), a in records.items() if a.get("excluded")}
     for key, t in transcripts.items():
         bench = t["benchmark"]
-        if bench in NO_TEXT_BENCHMARKS or (wanted and bench not in wanted) or (bench, t["task"]) in excluded:
+        if (wanted and bench not in wanted) or (bench, t["task"]) in excluded:
             continue
         text = reasoning_text(t.get("reply") or {})
         if not text or key not in records:

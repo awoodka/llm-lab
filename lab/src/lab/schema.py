@@ -31,13 +31,12 @@ class ModelInfo(BaseModel):
     slug: str
     name: str
     base: str
-    engine: Literal["llama.cpp", "exllamav3", "vllm"]
+    engine: Literal["vllm"]
     format: str
     quant: str
     bpw: float | None = None
     file_size_bytes: int | None = None
     source_repo: str | None = None
-    source_file: str | None = None
     source_revision: str | None = None
     notes: str | None = None
 
@@ -76,7 +75,7 @@ class EngineBuild(BaseModel):
 
 class Metric(BaseModel):
     key: str  # pp_tps tg_tps ttft_ms vram_peak_mb ram_peak_mb gpu_w_avg tokens_per_joule ...
-    method: str  # llama-bench | http | telemetry | llama-perplexity
+    method: str  # http | telemetry | a benchmark key
     n_prompt: int = 0
     n_gen: int = 0
     depth: int = 0

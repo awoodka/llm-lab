@@ -58,14 +58,6 @@ def test_timing_uses_the_servers_token_count_not_chunks(clock):
     assert rec["e2e_s"] == pytest.approx(1.3) and rec["finish_reason"] == "length"
 
 
-def test_llamacpp_timings_are_kept_for_the_cross_check(clock):
-    body = _sse(_delta(content="a"), _delta(content="b"),
-                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 64},
-                 "timings": {"cache_n": 0, "predicted_per_second": 31.25}})  # fmt: skip
-    clock(0.0, 0.2, 2.2, 2.3, 2.4)
-    assert stream_chat(_client(body), URL, {})["record"]["server_decode_tps"] == 31.25
-
-
 @pytest.mark.parametrize(("chunks", "match"), [
     ((_delta(reasoning_content="hmm"), _delta(content="x"), {"usage": {"prompt_tokens": 1, "completion_tokens": 64}}), "reasoning"),
     ((_delta(reasoning="hmm"), _delta(content="x"), {"usage": {"prompt_tokens": 1, "completion_tokens": 64}}), "reasoning"),
@@ -73,8 +65,6 @@ def test_llamacpp_timings_are_kept_for_the_cross_check(clock):
     ((_delta(content="x"), _delta(content="y"), {"usage": {"prompt_tokens": 1, "completion_tokens": 12}}), "only 12"),
     ((_delta(content="x"), _delta(content="y"),
       {"usage": {"prompt_tokens": 9, "completion_tokens": 64, "prompt_tokens_details": {"cached_tokens": 8}}}), "8 prompt tokens"),
-    ((_delta(content="x"), _delta(content="y"),
-      {"usage": {"prompt_tokens": 9, "completion_tokens": 64}, "timings": {"cache_n": 4}}), "4 prompt tokens"),
     (({"error": {"message": "boom"}},), "mid-stream"),
 ])  # fmt: skip
 def test_unmeasurable_replies_fail_the_run(chunks, match):
@@ -107,7 +97,7 @@ def test_cohort_metrics_arithmetic_and_dimensions():
         assert (m.method, m.n_prompt, m.n_gen, m.depth, m.concurrency) == ("http-sampled", 0, 1024, 0, 1)
 
 
-def test_llamacpp_cohorts_have_no_accept_length():
+def test_cohorts_without_spec_counters_have_no_accept_length():
     keys = {m.key for m in cohort_metrics("http-greedy", [_rec(10, 100, 50.0, 30.0, 3.0)] * 2, 100.0, 5.0, None)}
     assert "spec_accept_len" not in keys and "decode_tps" in keys
 

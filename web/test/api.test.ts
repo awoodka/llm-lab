@@ -31,17 +31,17 @@ test('pause reports are validated and drive the public status line', async () =>
   const db = openDb(':memory:');
   const api = createApiApp(db);
   await send(api, 'POST', '/api/ingest', bundle());
-  const ref = 'gemma-3-4b-it-q4_k_m-gguf/default';
+  const ref = 'gemma-3-4b-it-w4a16/default';
 
   assert.equal((await send(api, 'PUT', '/api/hosted/pause', { paused: true, reason: 'bench', ref }, JSON_ONLY)).status, 401);
   assert.equal((await send(api, 'PUT', '/api/hosted/pause', { paused: true, reason: 'party', ref })).status, 400);
   assert.equal((await send(api, 'PUT', '/api/hosted/pause', { paused: true, reason: 'bench', ref: '../../etc/passwd' })).status, 400);
 
   assert.equal((await send(api, 'PUT', '/api/hosted/pause', { paused: true, reason: 'bench', ref })).status, 200);
-  assert.equal(getPause(db)?.model_name, 'Gemma 3 4B IT Q4_K_M');
+  assert.equal(getPause(db)?.model_name, 'Gemma 3 4B IT W4A16');
 
   const offline = await (await createPagesApp(db, probe('offline')).request('/')).text();
-  assert.match(offline, /Paused:<\/strong> benchmarking <a href="\/m\/gemma-3-4b-it-q4_k_m-gguf">Gemma 3 4B IT Q4_K_M<\/a> right now/);
+  assert.match(offline, /Paused:<\/strong> benchmarking <a href="\/m\/gemma-3-4b-it-w4a16">Gemma 3 4B IT W4A16<\/a> right now/);
   const up = await (await createPagesApp(db, probe('up')).request('/')).text();
   assert.doesNotMatch(up, /Paused/, 'a model that answers its health check is online, whatever lab reported');
 
@@ -57,6 +57,6 @@ test('the hosted model shows on the site, and an old lab chat_url is ignored', a
   const put = await send(api, 'PUT', '/api/hosted', { config_hash: 'hash-a', chat_url: 'https://web.example-tailnet.ts.net:8443' });
   assert.equal(put.status, 200);
   const html = await (await createPagesApp(db, probe('up')).request('/')).text();
-  assert.match(html, /<strong>Online<\/strong> · <a href="\/m\/gemma-3-4b-it-q4_k_m-gguf\?c=default">Gemma 3 4B IT Q4_K_M · Default<\/a>/);
+  assert.match(html, /<strong>Online<\/strong> · <a href="\/m\/gemma-3-4b-it-w4a16\?c=default">Gemma 3 4B IT W4A16 · Default<\/a>/);
   assertNoLeaks(html, '/');
 });
