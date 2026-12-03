@@ -136,3 +136,9 @@ def test_hosting_waits_for_a_job_holding_the_gpu(chat):
     code, out = lab("mode", "hosting")
     assert code == 1 and "GPU is in use" in out
     assert hosted.lab_mode() is not None and not chat["active"]
+
+
+def test_unreadable_mode_file_keeps_chat_off(chat):
+    paths.LAB_MODE.parent.mkdir(parents=True, exist_ok=True)
+    paths.LAB_MODE.write_text("{not json")
+    assert hosted.lab_mode()["mode"] == "lab"

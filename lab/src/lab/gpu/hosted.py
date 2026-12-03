@@ -151,8 +151,11 @@ def lab_mode() -> dict | None:
     """`{"mode": "lab", "reason", "since"}` while in lab mode, None while hosting."""
     try:
         return json.loads(paths.LAB_MODE.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return None
+    except (OSError, json.JSONDecodeError):
+        # Fail closed: restarting chat under a running training job could take its VRAM.
+        return {"mode": "lab", "reason": "mode file unreadable", "since": None}
 
 
 def report_lab_mode(mode: dict) -> None:
