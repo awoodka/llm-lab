@@ -1,7 +1,7 @@
-"""GPU power-limit guard. The PSU is only trusted with a capped 3090, so GPU jobs refuse to start above the cap.
+"""GPU power-limit guard: GPU jobs refuse to start while the card's enforced limit is above LAB_MAX_POWER_W.
 
-The cap itself is set outside the lab, by a root service on the GPU's host that runs `nvidia-smi -pl` at boot;
-this only checks that it is in force.
+The default is the RTX 3090's stock 350 W, which the GPU host's power supply carries. A lower cap is set outside the
+lab, by a root service on the GPU's host that runs `nvidia-smi -pl` at boot, with LAB_MAX_POWER_W to match.
 `python -m lab.gpu.power` is the shell form (exit 1 when the limit is too high), used by the hosted unit.
 """
 
@@ -10,7 +10,7 @@ import sys
 
 import pynvml
 
-DEFAULT_MAX_POWER_W = 250.0
+DEFAULT_MAX_POWER_W = 350.0
 
 
 class PowerLimitTooHigh(RuntimeError):

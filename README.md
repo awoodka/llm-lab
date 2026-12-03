@@ -1,7 +1,7 @@
 # llm-lab
 
 Benchmark local LLMs on one GPU, score what they can actually do, and publish the results to a read-only showcase
-site. It runs **[Local Inference](https://localinference.alexwoodka.com)**: one RTX 3090, capped at 250 W, that also
+site. It runs **[Local Inference](https://localinference.alexwoodka.com)**: one RTX 3090 at its stock 350 W, that also
 hosts a private chat, with every setting behind every number on the page.
 
 - `lab/`: a Python CLI (`lab`) for the GPU host. It keeps the model and config catalog, runs speed benchmarks and
@@ -72,7 +72,7 @@ Guarantees:
 - Every knob is rendered explicitly, including `--fit off`, `-np` and `--cache-ram`, so engine defaults never leak into results.
 - Configs are hash-locked: the site refuses a config slug that is republished with different settings.
 - GPU jobs take `state/gpu.lock`, stop the hosted model, wait for idle VRAM and a GPU below 45 °C, then restart the hosted model afterwards, even after a crash: `lab-recover.timer` puts chat back within two minutes.
-- GPU work refuses to start while the card's enforced power limit is above `LAB_MAX_POWER_W` (250 W by default).
+- GPU work refuses to start while the card's enforced power limit is above `LAB_MAX_POWER_W` (350 W by default, the 3090's stock limit).
 - A tier that runs for hours survives the terminal that started it: `lab eval` treats a dropped connection like Ctrl-C, saving its checkpoint and handing chat back, and resumes with `--resume`.
 - While a benchmark or `lab serve` has the GPU, the homepage shows the chat as paused and names the model. The report is best effort and never slows a benchmark: the site probes the model's health itself.
 - Published data names files, never paths or tailnet addresses: `lab publish` refuses a bundle that contains one.

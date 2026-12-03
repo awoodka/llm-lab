@@ -101,7 +101,7 @@ def test_power_limit_refusal_leaves_the_hosted_model_alone(monkeypatch):
     assert calls == ["lock", "power"]
 
 
-@pytest.mark.parametrize(("limit", "env", "ok"), [(250.0, None, True), (280.0, None, False), (280.0, "280", True)])
+@pytest.mark.parametrize(("limit", "env", "ok"), [(350.0, None, True), (380.0, None, False), (380.0, "380", True)])
 def test_check_power_limit(monkeypatch, limit, env, ok):
     from lab.gpu import power
 
@@ -113,7 +113,7 @@ def test_check_power_limit(monkeypatch, limit, env, ok):
     if ok:
         assert power.check_power_limit() == limit
     else:
-        with pytest.raises(power.PowerLimitTooHigh, match="280 W"):
+        with pytest.raises(power.PowerLimitTooHigh, match="380 W"):
             power.check_power_limit()
 
 
