@@ -11,7 +11,7 @@ import typer
 import yaml
 
 from lab import catalog, paths, store
-from lab.catalog import ConfigSpec, ModelSpec
+from lab.catalog import ConfigSpec, ModelSpec, VllmParams
 from lab.engines.base import get_engine
 from lab.gpu import hosted
 from lab.gpu.lock import gpu_lock, is_locked, read_holder
@@ -154,7 +154,7 @@ def _doctor_vllm(line, models: list[ModelSpec]) -> None:
              f"{', missing ' + ', '.join(x['patches_missing']) if x['patches_missing'] else ''}"
              f"{', DIRTY tree' if x['dirty'] else ''}; torch {x.get('torch')}")
         for m, c in configs:
-            if c.params.launcher_commit == pin and c.params.draft:
+            if c.params.launcher_commit == pin and isinstance(c.params, VllmParams) and c.params.draft:
                 line((eng.root / c.params.draft).is_dir(), "vllm draft", f"{m.slug}/{c.slug}: {eng.root.name}/{c.params.draft}")
         line(not (eng.root / "api_key.txt").exists(), "vllm api key", f"{eng.root.name}: none (the lab never sends one)")
     for m in models:

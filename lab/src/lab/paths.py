@@ -25,6 +25,8 @@ REFS = MODELS / "refs"
 DATASETS = MODELS / "datasets"
 #: Where Hugging Face downloads go when HF_HOME isn't exported; under MODELS, which is what `lab doctor` checks for.
 HF_HOME = Path(os.environ.get("HF_HOME") or MODELS / "hf")
+#: LoRA adapters a config serves; a config's relative adapter path is relative to this.
+ADAPTERS = Path(os.environ.get("LAB_ADAPTERS", MODELS / "adapters"))
 
 # flashinfer JIT-compiles kernels on the first boot of a config and finds the toolkit through CUDA_HOME, or
 # else through `which nvcc`. /usr/bin/nvcc is a symlink and nvcc takes its root from the path it was called by,

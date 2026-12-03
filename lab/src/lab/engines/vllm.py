@@ -1,8 +1,11 @@
-"""vLLM engine: the syv-ai single-user launcher (patched vLLM 0.28.0, W4A16 AutoRound, DFlash2 speculative decoding).
+"""vLLM engine, two ways to launch from a pinned syv-ai checkout (patched vLLM 0.28.0).
 
-The lab never calls `vllm serve` itself. It runs the pinned checkout's launcher with every knob set as an
-environment variable, because the launcher derives a dozen coupled flags and env vars from those knobs.
-`--served-model-name` goes in EXTRA_ARGS, which the launcher places after its own, so the lab's id wins.
+A config with a `launcher` (VllmParams) runs the checkout's Qwen3.8 launcher with every knob set as an environment
+variable, because the launcher derives a dozen coupled flags and env vars from those knobs. `--served-model-name`
+goes in EXTRA_ARGS, which the launcher places after its own, so the lab's id wins.
+
+Any other config (ServeParams) is a plain `vllm serve` from the same checkout's venv, for any model, with every
+flag rendered by the lab and LoRA adapters served beside the base under their own ids.
 
 The launcher binds 0.0.0.0 unless HOST is set, and reads `api_key.txt` if it exists; the lab always sets HOST
 and refuses a checkout with a key file, since neither the lab nor Open WebUI would send the key.
@@ -21,7 +24,7 @@ from typing import Any
 import httpx
 
 from lab import catalog, paths
-from lab.catalog import ConfigSpec, ModelSpec, VllmParams
+from lab.catalog import Adapter, ConfigSpec, ModelSpec, ServeParams, VllmParams
 from lab.engines.base import SHARED_SAMPLING_FIELDS, Warmup
 from lab.schema import EngineBuild
 
@@ -43,6 +46,43 @@ def _flag(on: bool) -> str:
     return "1" if on else "0"
 
 
+def serve_args(model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int, weights: str, adapters: dict[str, str]) -> list[str]:
+    """`vllm serve` arguments for a ServeParams config: every flag from the config, none from vLLM's defaults."""
+    p = cfg.params
+    assert isinstance(p, ServeParams)
+    args = [
+        "serve", weights, "--served-model-name", f"{model.slug}/{cfg.slug}", "--host", host, "--port", str(port),
+        "--max-model-len", str(p.ctx), "--gpu-memory-utilization", str(p.gpu_util),
+        "--max-num-seqs", str(p.max_seqs), "--max-num-batched-tokens", str(p.max_batched_tokens),
+        "--enable-prefix-caching" if p.prefix_cache else "--no-enable-prefix-caching",
+        "--dtype", p.dtype, "--kv-cache-dtype", p.kv_cache_dtype, "--load-format", p.load_format,
+    ]  # fmt: skip
+    if p.reasoning_parser:
+        args += ["--reasoning-parser", p.reasoning_parser]
+    if p.tool_parser:
+        args += ["--enable-auto-tool-choice", "--tool-call-parser", p.tool_parser]
+    if adapters:
+        args += ["--enable-lora", "--lora-modules", *(f"{n}={path}" for n, path in adapters.items()),
+                 "--max-loras", str(len(adapters)), "--max-lora-rank", str(p.max_lora_rank)]
+    return args + p.extra_args
+
+
+def resolve_adapter(name: str, a: Adapter, max_rank: int) -> Path:
+    """The adapter's directory, refused unless its weights are the bytes the config pins and its rank fits."""
+    path = Path(a.path) if Path(a.path).is_absolute() else paths.ADAPTERS / a.path
+    weights = path / "adapter_model.safetensors"
+    digest = hashlib.sha256()
+    with open(weights, "rb") as fh:
+        while chunk := fh.read(1 << 24):
+            digest.update(chunk)
+    if digest.hexdigest() != a.sha256:
+        raise ValueError(f"adapter {name!r}: {weights} has sha256 {digest.hexdigest()[:12]}, the config pins {a.sha256[:12]}")
+    rank = json.loads((path / "adapter_config.json").read_text()).get("r", 0)
+    if rank > max_rank:
+        raise ValueError(f"adapter {name!r} has rank {rank}, above the config's max_lora_rank {max_rank}")
+    return path
+
+
 #: vLLM's own request vocabulary that steers generation, on top of the shared set.
 VLLM_SAMPLING_FIELDS = frozenset({
     "repetition_penalty", "length_penalty", "use_beam_search", "best_of", "n",
@@ -62,7 +102,7 @@ class VllmDialect:
 
     sampling_fields = SHARED_SAMPLING_FIELDS | VLLM_SAMPLING_FIELDS
 
-    def __init__(self, served_model: str, weights_dir: Path, params: VllmParams, build: EngineBuild | None = None):
+    def __init__(self, served_model: str, weights_dir: Path, params: VllmParams | ServeParams, build: EngineBuild | None = None):
         self.served_model = served_model
         self.weights_dir = weights_dir
         self.params = params
@@ -179,7 +219,7 @@ class Vllm:
     def _git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True).stdout.strip()
 
-    def check_checkout(self, p: VllmParams) -> None:
+    def check_checkout(self, p: VllmParams | ServeParams) -> None:
         """Refuse to launch anything but the pinned commit, or a checkout that would demand an API key."""
         head = self._git("rev-parse", "HEAD")
         if head != p.launcher_commit:
@@ -227,9 +267,18 @@ class Vllm:
         env["EXTRA_ARGS"] = " ".join(extra)
         return env
 
+    def serve_env(self, p: ServeParams) -> list[str]:
+        if clash := sorted({"CUDA_HOME", "VLLM_API_KEY"} & set(p.env)):
+            raise ValueError(f"params.env may not set {', '.join(clash)}")
+        return [f"CUDA_HOME={paths.CUDA_HOME}", *(f"{k}={v}" for k, v in p.env.items())]
+
     def server_argv(self, model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int) -> list[str]:
         p = cfg.params
         self.check_checkout(p)
+        if isinstance(p, ServeParams):
+            adapters = {n: str(resolve_adapter(n, a, p.max_lora_rank)) for n, a in p.lora.items()}
+            args = serve_args(model, cfg, host=host, port=port, weights=str(catalog.resolve_model_path(model)), adapters=adapters)
+            return ["env", "-u", "VLLM_API_KEY", *self.serve_env(p), str(self.root / "venv/bin/vllm"), *args]
         weights = str(catalog.resolve_model_path(model))
         draft = str(self.root / p.draft) if p.draft else None
         env = self.launch_env(model, cfg, host=host, port=port, weights=weights, draft=draft)
@@ -237,6 +286,10 @@ class Vllm:
 
     def display_command(self, model: ModelSpec, cfg: ConfigSpec) -> str:
         p = cfg.params
+        if isinstance(p, ServeParams):
+            weights = model.source.path or model.source.repo or model.slug
+            args = serve_args(model, cfg, host="127.0.0.1", port=8080, weights=weights, adapters={n: a.path for n, a in p.lora.items()})
+            return shlex.join([*self.serve_env(p), "vllm", *args])
         env = self.launch_env(model, cfg, host="127.0.0.1", port=8080, weights=model.source.path or model.slug, draft=p.draft)
         return shlex.join([*(f"{k}={v}" for k, v in env.items()), p.launcher])
 

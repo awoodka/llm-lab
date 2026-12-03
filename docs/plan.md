@@ -35,8 +35,8 @@ Every model runs on vLLM, configured for a single user.
 |---|------|--------|
 | 1 | Rebuild hosting at 350 W on the new host | Done. `64k-dflash2` is promoted and answered a real chat request. `lab-recover.timer` is on and linger is enabled. |
 | 2 | Remove llama.cpp and the old benchmarks | Done on `rework/integration`. Lab and web tests pass. |
-| 3 | LiveBench v1 with a fixed cap | In progress. The driver, the grader environment, the fixed cap and the question pin are in place on `rework/livebench`. Calibration and the comparison runs are not done. |
-| 4 | A generic single-user vLLM launcher with LoRA support | Not started. It serves any model, not only Qwen3.8. It runs 2 to 4 slots, because Open WebUI sends background requests (titles, tags) beside the chat. |
+| 3 | LiveBench v1 with a fixed cap | In progress. The driver, the grader environment, the fixed cap and the question pin are in place on `rework/integration`. Calibration and the comparison runs are not done. |
+| 4 | A generic single-user vLLM launcher with LoRA support | Built on `rework/integration`, not run. A config without a `launcher` renders a plain `vllm serve` from the pinned venv: 4 slots by default, because Open WebUI sends background requests (titles, tags) beside the chat, and LoRA adapters served under their own ids. The comparison arms are catalog configs: `qwen3.8-27b-w4a16-autoround/64k-nospec` (the launcher's `SPEC=off`) and `qwen3.8-27b-w4a16-autoround/64k-dflash2`. |
 | 5 | Lab mode | Not started. Switching the chat off persists until it is switched back on. The site shows the reason, for example "training". |
 
 ### Step 3 in order
@@ -50,7 +50,9 @@ Every model runs on vLLM, configured for a single user.
 3. Calibration. Run the full stack at the largest cap and record the measured wall time, which shows whether a
    full run per setup is practical or needs a fixed subset that keeps every category.
 4. The comparison set, each with `lab bench` and `lab eval`:
-   - Base W4A16 on plain vLLM, without speculative decoding.
+   - Base W4A16 on the same launcher with speculative decoding off (`64k-nospec`, `SPEC=off`). "Base" is the
+     prepared checkpoint: the launcher's prepare scripts already made its embeddings and output layer int8 so it
+     fits in 24 GB, so this is not the plain published quant.
    - Base W4A16 with DFlash2.
    - The fast variant with DFlash2, which is the hosted config.
 5. Site: score against decode speed, one point per setup. Then the methodology page and this README.
@@ -59,7 +61,8 @@ What the comparison should show:
 
 - **DFlash2 is close to lossless.** It should move a setup right (faster) without moving it down. A score drop would
   mean something is broken.
-- **The fast variant also quantizes the embedding and output layers.** LiveBench shows whether that costs quality.
+- **The fast variant goes further than the base.** It adds an int4 output layer and drafter and a reduced draft
+  vocabulary. LiveBench shows whether that costs quality.
 
 ## Risks
 
