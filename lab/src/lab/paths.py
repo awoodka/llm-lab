@@ -23,6 +23,8 @@ def _default_models_dir() -> Path:
 MODELS = Path(os.environ.get("LAB_MODELS", _default_models_dir()))
 REFS = MODELS / "refs"
 DATASETS = MODELS / "datasets"
+#: Where Hugging Face downloads go when HF_HOME isn't exported; under MODELS, which is what `lab doctor` checks for.
+HF_HOME = Path(os.environ.get("HF_HOME") or MODELS / "hf")
 
 # flashinfer JIT-compiles kernels on the first boot of a config and finds the toolkit through CUDA_HOME, or
 # else through `which nvcc`. /usr/bin/nvcc is a symlink and nvcc takes its root from the path it was called by,
@@ -34,3 +36,9 @@ QWEN_SERVING = Path(os.environ.get("LAB_QWEN_SERVING", Path.home() / "qwen-servi
 #: With LAB_QWEN_SERVING set, that one checkout serves every config. Otherwise a config whose pinned commit has
 #: its own ~/qwen-serving-<sha7> checkout runs from there (lab.engines.vllm.checkout_for).
 QWEN_SERVING_FROM_ENV = "LAB_QWEN_SERVING" in os.environ
+
+# LiveBench v1, the capability benchmark: a pinned clone with its own venv, because its graders pull in litellm,
+# spacy and friends. scripts/setup-livebench.sh builds it and exports the questions to LIVEBENCH_QUESTIONS.
+LIVEBENCH = Path(os.environ.get("LAB_LIVEBENCH", Path.home() / "livebench-v1"))
+LIVEBENCH_RELEASE = "2024-11-25"
+LIVEBENCH_QUESTIONS = DATASETS / f"livebench-{LIVEBENCH_RELEASE}.jsonl"

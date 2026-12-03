@@ -1,7 +1,7 @@
-"""The allowance proxy against a stand-in vLLM server.
+"""The capping proxy against a stand-in vLLM server.
 
 The fake speaks the three endpoints the proxy uses and records what it was sent, so the tests can assert
-what reached the model: the config's own sampling, and an answer sized by the allowance.
+what reached the model: the config's own sampling, and an answer sized by the cap.
 """
 
 import json
@@ -13,13 +13,13 @@ import pytest
 
 from lab.catalog import VllmParams
 from lab.engines.vllm import VllmDialect
-from lab.evals.allowance import Allowance, SpeedPoint
+from lab.evals.cap import CAP_TOKENS, Cap
 from lab.evals.drivers.base import Outcome, Task
 from lab.evals.proxy import AllowanceProxy
 from lab.evals.registry import Benchmark
 from lab.evals.runner import EvalSession
 
-QWEN = Allowance(ctx=65536, pp0=949, tg=[SpeedPoint(0, 31.8), SpeedPoint(4096, 30.9), SpeedPoint(16384, 28.2)], limit_s=300, speed_run_id="run-1")
+QWEN = Cap(ctx=65536)
 
 
 class FakeServer:
@@ -152,16 +152,16 @@ def chat(proxy: AllowanceProxy, words: int, **extra) -> httpx.Response:
     return httpx.post(f"{proxy.base_url}/chat/completions", json=body, headers=headers, timeout=30)
 
 
-def test_the_answer_is_sized_by_the_allowance_and_sampling_is_left_alone(proxy, upstream):
+def test_the_answer_is_sized_by_the_cap_and_sampling_is_left_alone(proxy, upstream):
     r = chat(proxy, words=8000, temperature=0.0, top_p=0.1, seed=7, max_tokens=99999)
     assert r.status_code == 200
     sent = upstream.seen[-1]
-    assert sent["max_tokens"] == 8759, "the plan's vector for an 8,000-token prompt at 300 s"
+    assert sent["max_tokens"] == CAP_TOKENS
     assert not {"temperature", "top_p", "seed"} & sent.keys(), "the config's launch flags decide sampling"
     assert sent["messages"][0]["role"] == "user"
 
 
-def test_a_prompt_that_uses_up_the_limit_is_answered_as_unfinished_without_asking_the_model(proxy, upstream):
+def test_a_prompt_that_fills_the_context_is_answered_as_unfinished_without_asking_the_model(proxy, upstream):
     r = chat(proxy, words=65536)  # no context left
     assert r.status_code == 200
     assert r.json()["choices"][0]["finish_reason"] == "length"
@@ -190,25 +190,22 @@ def test_per_task_numbers_and_the_request_log_are_what_the_run_publishes(proxy, 
     assert lines[0]["predicted_per_second"] is None, "vLLM reports no per-request timings"
 
 
-def test_an_answer_that_runs_out_of_allowance_is_counted_as_a_length_stop(upstream, dialect, tmp_path):
-    # 65k of context left, but only ~60 tokens of thinking time: the model gets cut off.
-    tight = Allowance(ctx=65536, pp0=949, tg=[SpeedPoint(0, 31.8)], limit_s=2.0)
-    with AllowanceProxy(upstream.url, tight, dialect=dialect, log_path=tmp_path / "r.jsonl") as proxy:
+def test_an_answer_that_hits_the_cap_is_counted_as_a_length_stop(upstream, dialect, tmp_path):
+    with AllowanceProxy(upstream.url, Cap(ctx=65536, tokens=6), dialect=dialect, log_path=tmp_path / "r.jsonl") as proxy:
         r = chat(proxy, words=100, task="demo:1")
         assert r.json()["choices"][0]["finish_reason"] == "length"
-        assert upstream.seen[-1]["max_tokens"] == 60
+        assert upstream.seen[-1]["max_tokens"] == 6
         assert proxy.stats.for_task("demo:1").length_stops == 1
 
 
-def test_the_deep_tier_is_capped_by_context_only(upstream, dialect, tmp_path):
-    with AllowanceProxy(upstream.url, Allowance(ctx=65536, limit_s=None), dialect=dialect, log_path=tmp_path / "r.jsonl") as proxy:
-        chat(proxy, words=1000)
-        assert upstream.seen[-1]["max_tokens"] == 64536
+def test_a_long_prompt_gets_the_context_it_leaves_when_that_is_less_than_the_cap(proxy, upstream):
+    chat(proxy, words=40000)
+    assert upstream.seen[-1]["max_tokens"] == 65536 - 40000
 
 
 def test_tools_count_toward_the_prompt(proxy, upstream):
-    plain = chat(proxy, words=100)
-    with_tools = chat(proxy, words=100, tools=[{"type": "function", "function": {"name": "f"}}])
+    plain = chat(proxy, words=40000)
+    with_tools = chat(proxy, words=40000, tools=[{"type": "function", "function": {"name": "f"}}])
     assert plain.status_code == with_tools.status_code == 200
     assert upstream.seen[-1]["max_tokens"] < upstream.seen[0]["max_tokens"], "the tool definitions took room"
     assert upstream.seen[-1]["tools"], "tools still reach the model"
@@ -255,43 +252,47 @@ class EchoDriver:
     key = "demo"
 
     def grade(self, task: Task, answer: str) -> Outcome:
-        return Outcome(passed=answer == task.answer, extracted=answer)
+        return Outcome(score=float(answer == task.answer), extracted=answer)
+
+
+class GenerousDriver:
+    key = "demo"
+
+    def grade(self, task: Task, answer: str) -> Outcome:
+        return Outcome(score=1.0)
+
+
+DEMO = Benchmark("demo", "Demo", "quick", 1, "accuracy")
 
 
 def test_the_runner_keeps_the_reply_it_graded_and_the_allowance_it_was_given(proxy, upstream, monkeypatch):
     monkeypatch.setattr("lab.evals.runner.get_driver", lambda key: EchoDriver())
     session = EvalSession(proxy, checkpoint=None, model_name="m", deadline=None, request_timeout=30)
     task = Task(id="demo/1", messages=[{"role": "user", "content": " ".join(["word"] * 100)}], answer="maybe \\boxed{70}")
-    record, reply = session.answer(Benchmark("demo", "Demo", "reasoning", "quick", 1, "accuracy"), task, 1)
+    record, reply = session.answer(DEMO, task, 1)
 
     assert reply == {"reasoning": "maybe \\boxed{70}", "content": "\\boxed{12}"}, "the transcript holds both"
     assert record.reasoning_tokens == 7, "the server's count"
-    assert (record.extracted, record.passed) == ("\\boxed{12}", False), "only the answer is graded, never the thinking"
+    assert (record.extracted, record.score) == ("\\boxed{12}", 0.0), "only the answer is graded, never the thinking"
     assert record.prompt_tokens == 100
     assert record.allowance == upstream.seen[-1]["max_tokens"], "the size that was enforced, not a recomputation"
 
 
-def test_requests_of_one_task_share_its_time_limit(proxy, upstream, tmp_path):
-    # Three turns of one conversation; the fake answers each with 12 tokens and reports 3 cached.
+def test_an_answer_cut_off_by_the_cap_scores_zero_whatever_the_grader_says(upstream, dialect, monkeypatch, tmp_path):
+    monkeypatch.setattr("lab.evals.runner.get_driver", lambda key: GenerousDriver())
+    task = Task(id="demo/1", messages=[{"role": "user", "content": "word"}], answer="")
+    with AllowanceProxy(upstream.url, Cap(ctx=65536, tokens=6), dialect=dialect, log_path=tmp_path / "r.jsonl") as proxy:
+        record, _ = EvalSession(proxy, checkpoint=None, model_name="m", deadline=None, request_timeout=30).answer(DEMO, task, 1)
+    assert (record.finish_reason, record.score, record.allowance) == ("length", 0.0, 6)
+
+
+def test_the_turns_of_one_task_share_a_cache_scope_and_other_tasks_do_not(proxy, upstream):
     for turn in range(3):
         chat(proxy, words=8000 + turn * 100, task="demo:multi_0#1")
-    sent = [b["max_tokens"] for b in upstream.seen]
-    assert sent[0] == 8759, "the first request is sized like any single request"
-    assert sent[0] > sent[1] > sent[2], "later requests get what the earlier ones left"
-
-    lines = [json.loads(x) for x in (tmp_path / "requests.jsonl").read_text().splitlines()]
-    assert [x["cached_estimate"] for x in lines] == [0, 8000, 8100], "the previous prompt is still in the slot"
-    stats = proxy.stats.for_task("demo:multi_0#1")
-    assert stats.budget_s == pytest.approx(sum(x["cost_s"] for x in lines), abs=0.01)
-    # The charge uses the server's own cached count, so each prompt is paid for as the server served it.
-    # Nothing is reused until this task's salt has been seen once, which is the point of scoping the cache per task.
-    assert lines[0]["cost_s"] == pytest.approx(QWEN.cost_s(8000, 0, 12), abs=0.001)
-    assert [x["cached_tokens"] for x in lines] == [0, 3, 3]
-
-    other = chat(proxy, words=8000, task="demo:multi_1#1")
-    assert other.headers["x-lab-allowance"] == "8759", "another task starts with its own full limit"
-    salts = {b["cache_salt"] for b in upstream.seen}
-    assert len(salts) == 2, "one salt for the three turns of a task, a different one for the next task"
+    chat(proxy, words=8000, task="demo:multi_1#1")
+    assert [b["max_tokens"] for b in upstream.seen] == [CAP_TOKENS] * 4, "every request gets the same cap"
+    salts = [b["cache_salt"] for b in upstream.seen]
+    assert len(set(salts[:3])) == 1 and salts[3] != salts[0], "one salt for a task's turns, a different one for the next task"
 
 
 def test_a_harness_can_never_choose_how_the_model_samples(proxy, upstream):
@@ -309,8 +310,8 @@ def test_a_harness_can_never_choose_how_the_model_samples(proxy, upstream):
     assert sent["max_tokens"] > 0, "the proxy sets the size itself"
 
 
-def test_a_retry_after_an_infrastructure_failure_is_as_cold_as_its_budget(proxy, upstream):
-    """reset_task hands back the full limit, so the attempt must not inherit the cache it already warmed."""
+def test_a_retry_after_an_infrastructure_failure_starts_cold(proxy, upstream):
+    """reset_task starts the attempt over, so it must not inherit the cache it already warmed."""
     chat(proxy, words=100, task="other:1")
     before = proxy.scope("other:1")
     proxy.reset_task("other:1")

@@ -1,4 +1,4 @@
-"""One place where the thinking allowance is enforced: an OpenAI-compatible proxy in front of the
+"""One place where the answer cap is enforced: an OpenAI-compatible proxy in front of the
 config's own server.
 
 Harnesses talk to the proxy, never to the model's server, so every benchmark is sized the same way and
@@ -7,11 +7,10 @@ every request lands in one log. Three rules the proxy keeps:
 - **It never changes how the model samples.** Sampling fields are stripped from each request, so what
   runs is what the config was launched with (`/props` records it in the run).
 - **It keeps one task's prompt cache to itself.** Engines whose cache is shared across requests are
-  given a per-task scope, so no task is charged a discount it did not earn (and a retry starts cold).
-- **It sizes every answer.** `max_tokens` becomes the allowance for that prompt; thinking counts toward
-  it, and a request that ends on `length` is an unfinished answer, which the benchmark scores as wrong.
-  Requests tagged with the same task share its time limit: each answered request is charged its
-  uncached prompt and its generated tokens at the measured speeds, and the next one gets what is left.
+  given a per-task scope, so one task's time isn't shortened by another's cache (and a retry starts cold).
+- **It sizes every answer.** `max_tokens` becomes the allowance for that prompt: the fixed cap, or the
+  context left if that is less (lab.evals.cap). Thinking counts toward it, and a request that ends on
+  `length` is an unfinished answer, which the benchmark scores as wrong.
 
 Prompt tokens are counted the way the server itself counts them, which is the one thing that differs
 per engine: the config's `ServerDialect` does the counting, and which sampling fields to strip comes
@@ -35,7 +34,7 @@ from typing import Any
 import httpx
 
 from lab.engines.base import ServerDialect
-from lab.evals.allowance import Allowance
+from lab.evals.cap import Cap
 
 #: Dropped because the proxy sets the answer's size itself.
 LENGTH_FIELDS = frozenset({"max_tokens", "max_completion_tokens", "n_predict", "min_tokens"})
@@ -52,16 +51,12 @@ class TaskStats:
     length_stops: int = 0
     errors: int = 0
     seconds: float = 0.0
-    #: How much of the task's time limit its answered requests used, at the measured speeds.
-    budget_s: float = 0.0
-    #: The latest prompt's size: the server still holds it, so the next request's prefix is cached.
-    last_prompt_tokens: int = 0
     #: Thinking tokens, summed over the requests whose usage reported them (reasoning_requests of them).
     reasoning_tokens: int = 0
     reasoning_requests: int = 0
 
     def add(self, *, prompt: int, completion: int, allowance: int, finish: str | None, seconds: float, error: bool,
-            cost_s: float = 0.0, reasoning: int | None = None) -> None:
+            reasoning: int | None = None) -> None:
         self.requests += 1
         self.prompt_tokens += prompt
         self.completion_tokens += completion
@@ -69,12 +64,9 @@ class TaskStats:
         self.length_stops += finish == "length"
         self.errors += error
         self.seconds += seconds
-        self.budget_s += cost_s
         if reasoning is not None:
             self.reasoning_tokens += reasoning
             self.reasoning_requests += 1
-        if not error:
-            self.last_prompt_tokens = prompt
 
     @property
     def reasoning_reported(self) -> bool:
@@ -93,8 +85,7 @@ class ProxyStats:
         total = TaskStats()
         for t in self.tasks.values():
             for k, v in asdict(t).items():
-                if k != "last_prompt_tokens":
-                    setattr(total, k, getattr(total, k) + v)
+                setattr(total, k, getattr(total, k) + v)
         return total
 
 
@@ -104,10 +95,10 @@ class AllowanceProxy:
     Start it inside the session that owns the GPU; `base_url` is what harnesses are pointed at.
     """
 
-    def __init__(self, upstream: str, allowance: Allowance, *, dialect: ServerDialect,
+    def __init__(self, upstream: str, cap: Cap, *, dialect: ServerDialect,
                  log_path: Path | None = None, host: str = "127.0.0.1", port: int = 0):
         self.upstream = upstream.rstrip("/")
-        self.allowance = allowance
+        self.cap = cap
         self.dialect = dialect
         #: Bumped when a task is retried, so its second attempt shares no cache with its first.
         self._epochs: dict[str, int] = {}
@@ -117,7 +108,7 @@ class AllowanceProxy:
         self.count_mismatches = 0
         self._lock = threading.Lock()
         self._log = open(log_path, "a", buffering=1) if log_path else None  # noqa: SIM115 - closed in stop()
-        # No read timeout: one answer may legitimately take the whole task limit.
+        # No read timeout: one answer at the full cap may take an hour on a slow config.
         self._client = httpx.Client(timeout=httpx.Timeout(connect=10.0, read=None, write=60.0, pool=60.0))
         self._server = ThreadingHTTPServer((host, port), _make_handler(self))
         self._server.daemon_threads = True
@@ -167,7 +158,7 @@ class AllowanceProxy:
         return self.dialect.count_prompt(self._client, self.upstream, body)
 
     def reset_task(self, task: str) -> None:
-        """Forget a task's spending, so a retry after an infrastructure failure starts with its full limit."""
+        """Forget a task's requests, so a retry after an infrastructure failure starts cold."""
         with self._lock:
             self.stats.tasks.pop(task, None)
             self._epochs[task] = self._epochs.get(task, 0) + 1
@@ -175,17 +166,6 @@ class AllowanceProxy:
     def scope(self, task: str) -> str:
         """The cache scope of this task's current attempt."""
         return f"{task}#{self._epochs.get(task, 0)}"
-
-    def size(self, task: str, prompt_tokens: int) -> tuple[int, int]:
-        """The allowance for this request of `task`, and how much of its prompt is assumed cached.
-
-        Before the answer, the cached part is an estimate: the task's previous prompt, which the server's
-        single slot still holds. The charge afterwards uses what the server reports.
-        """
-        with self._lock:
-            stats = self.stats.for_task(task)
-            cached = min(stats.last_prompt_tokens, prompt_tokens) if stats.requests else 0
-            return self.allowance.for_prompt(prompt_tokens, spent_s=stats.budget_s, cached_tokens=cached), cached
 
     def sized_body(self, body: dict[str, Any], allowance: int, scope: str) -> dict[str, Any]:
         dropped = self.dialect.sampling_fields | LENGTH_FIELDS | self.dialect.cache_scope(scope).keys()
@@ -202,17 +182,7 @@ class AllowanceProxy:
             if reported is not None and reported != entry.get("prompt_tokens"):
                 entry["count_mismatch"] = True
                 self.count_mismatches += 1
-            cost_s = 0.0
-            if not entry.get("error") and entry.get("prompt_tokens"):
-                cached = entry.get("cached_tokens")
-                cost_s = self.allowance.cost_s(
-                    entry["prompt_tokens"],
-                    entry.get("cached_estimate", 0) if cached is None else cached,
-                    entry.get("completion_tokens") or 0,
-                )
-                entry["cost_s"] = round(cost_s, 3)
             self.stats.for_task(task).add(
-                cost_s=cost_s,
                 prompt=entry.get("prompt_tokens") or 0,
                 completion=entry.get("completion_tokens") or 0,
                 allowance=entry.get("allowance") or 0,
@@ -226,7 +196,7 @@ class AllowanceProxy:
 
 
 def _no_allowance_response(model: str, prompt_tokens: int) -> dict[str, Any]:
-    """The prompt alone used up the task's time: an empty answer that stopped on length, i.e. unfinished."""
+    """The prompt alone fills the context: an empty answer that stopped on length, i.e. unfinished."""
     return {
         "id": "lab-no-allowance",
         "object": "chat.completion",
@@ -305,14 +275,13 @@ def _make_handler(proxy: AllowanceProxy) -> type[BaseHTTPRequestHandler]:
                 self._error(502, f"could not count the prompt: {e}")
                 return
 
-            allowance, cached_estimate = proxy.size(task, prompt_tokens)
+            allowance = proxy.cap.for_prompt(prompt_tokens)
             sized_headers = {"x-lab-prompt-tokens": str(prompt_tokens), "x-lab-allowance": str(allowance)}
             entry = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "task": task,
                 "prompt_tokens": prompt_tokens,
                 "allowance": allowance,
-                "cached_estimate": cached_estimate,
             }
             if allowance <= 0:
                 entry.update(completion_tokens=0, finish_reason="length", seconds=time.monotonic() - started, no_allowance=True)
