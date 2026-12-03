@@ -234,6 +234,12 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     );
   });
 
+  // -- status.json: alexwoodka.com reads the lead speed at build time for its footer -----
+  app.get('/status.json', (c) => {
+    const lead = leadSpeed(siteSummary(getModels(db)));
+    return lead ? c.json({ decode_tok_s: lead.x.metric.value }) : c.notFound();
+  });
+
   // -- benchmarks: capability first, speed alongside --------------------------------------
   app.get('/benchmarks', async (c) => {
     const q = c.req.query();
