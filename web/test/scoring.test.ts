@@ -1,44 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowance, binomialStderr, rank, score, tgAtDepth } from '../src/scoring.ts';
-
-/** The plan's thinking-allowance vectors (section 5), verified against its published outputs. */
-const QWEN_TG = [
-  { depth: 0, tps: 31.8 },
-  { depth: 4096, tps: 30.9 },
-  { depth: 16384, tps: 28.2 },
-];
-
-test('allowance: interpolates generation speed at the prompt depth', () => {
-  assert.equal(allowance({ pp0: 949, tg: QWEN_TG, ctx: 65536, promptTokens: 8000, limitS: 300 }), 8759);
-});
-
-test('allowance: never exceeds the context left', () => {
-  const tg = [
-    { depth: 0, tps: 180 },
-    { depth: 4096, tps: 175 },
-    { depth: 16384, tps: 163 },
-  ];
-  assert.equal(allowance({ pp0: 8196, tg, ctx: 32768, promptTokens: 8000, limitS: 300 }), 24768);
-});
-
-test('allowance: extrapolates past the deepest measurement', () => {
-  assert.equal(allowance({ pp0: 949, tg: QWEN_TG, ctx: 65536, promptTokens: 20000, limitS: 300 }), 7644);
-});
-
-test('allowance: zero when the prompt alone uses up the limit', () => {
-  assert.equal(allowance({ pp0: 949, tg: QWEN_TG, ctx: 65536, promptTokens: 8000, limitS: 5 }), 0);
-});
-
-test('allowance: a single measured depth is used everywhere', () => {
-  assert.equal(allowance({ pp0: 949, tg: [{ depth: 0, tps: 31.8 }], ctx: 65536, promptTokens: 8000, limitS: 300 }), 9271);
-});
-
-test('tgAtDepth: clamps below the first depth and never goes under 1 t/s', () => {
-  assert.equal(tgAtDepth(QWEN_TG, 0), 31.8);
-  assert.equal(tgAtDepth(QWEN_TG, -100), 31.8);
-  assert.equal(tgAtDepth([{ depth: 0, tps: 10 }, { depth: 1000, tps: 2 }], 10_000_000), 1);
-});
+import { binomialStderr, rank, score } from '../src/scoring.ts';
 
 const se = (value: number, n: number) => ({ value, stderr: binomialStderr(value, n) });
 

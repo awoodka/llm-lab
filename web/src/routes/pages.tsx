@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import type { Db } from '../db.ts';
 import { DASH, date, depthLabel, engineLabel, gb, methodLabel, num } from '../format.ts';
 import {
-  CHAT_COHORTS, HEADLINE_PROMPT_TOKENS, benchmarkKeys, bestConfig, hasEvery, chatHeadline, getHardware, getHosted, getModel, getModels,
+  CHAT_COHORTS, benchmarkKeys, bestConfig, hasEvery, chatHeadline, getHardware, getHosted, getModel, getModels,
   getPause, getRun, hasSpeed, pick, scoredConfigs, siteSummary,
   type ChatHeadline, type ConfigView, type EvalRow, type MetricRow, type ModelView, type RunSummary, type ScoredConfig,
 } from '../queries.ts';
@@ -14,7 +14,7 @@ import { Methodology } from '../views/methodology.tsx';
 import { StatusLine } from '../views/status.tsx';
 
 const INTRO =
-  "Local Inference is my lab for running open-weight language models on a single RTX 3090. I tune each model's settings, then rank them on capability benchmarks. Speed counts here because it buys thinking time, not because a quick answer is worth more: every answer has to finish inside a token allowance taken from that config's own measured speed. Every number comes from a scripted, hash-locked config, so results are reproducible.";
+  "Local Inference is my lab for running open-weight language models on one RTX 3090 at its stock 350 W. I tune setups for each model, score them on LiveBench, and measure their speed separately. Every answer gets the same token cap, thinking included, so a faster setup gets no extra room to reason. Every number comes from a scripted, hash-locked config, so results are reproducible.";
 
 type Row = { m: ModelView; cfg: ConfigView; ch: ChatHeadline };
 
@@ -54,13 +54,9 @@ function qs(current: Record<string, string>, patch: Record<string, string | unde
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const CAPABILITY_INTRO =
-  'Every config ranked on one RTX 3090 by the mean of its capability benchmarks. Answers must finish within a thinking allowance taken from each config\u2019s own measured speed, so faster configs get more room to reason.';
+  'Every setup on one RTX 3090, ranked by its LiveBench score. Every answer gets the same token cap, thinking included, and an answer cut off at the cap scores 0. LiveBench v1\u2019s questions are from 2024 and may be in newer models\u2019 training data, so compare setups of one model rather than trusting absolute scores.';
 
-function allowanceText(tokens: number | null, capped: boolean): string {
-  if (tokens == null) return DASH;
-  const text = tokens < 1000 ? `${num(tokens, 0)} tokens` : `${num(tokens / 1000, 1)}k tokens`;
-  return capped ? `${text} (context limit)` : text;
-}
+const capText = (tokens: number | null | undefined) => (tokens == null ? DASH : `${num(tokens, 0)} tokens`);
 
 type BoardRow = { s: ScoredConfig; rankLabel: string; tieNote?: string };
 type BoardGroup = { title: string; rows: BoardRow[] };
@@ -155,7 +151,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
           </article>
           <article class="card">
             <h2>Benchmarks</h2>
-            <p>Every model and config ranked on capability benchmarks, and the speed behind that ranking: chat generation, VRAM, power and efficiency, with the exact launch command for each.</p>
+            <p>Every model and config ranked by its LiveBench score, and its speed measured separately: chat generation, VRAM, power and efficiency, with the exact launch command for each.</p>
             <a class="button primary" href="/benchmarks">View benchmarks →</a>
           </article>
         </section>
@@ -218,7 +214,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         path="/benchmarks"
         description={
           tab === 'capability'
-            ? 'Open-weight models ranked on capability benchmarks on one RTX 3090, each answered inside a thinking allowance earned from the config’s own measured speed.'
+            ? 'Open-weight models scored on LiveBench on one RTX 3090, every answer under the same token cap.'
             : 'Every model and config benchmarked on one RTX 3090, side by side: chat generation speed, time to first token, VRAM, power and tokens per joule.'
         }
         charts={tab === 'speed'}
@@ -280,7 +276,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
                     <h2>How the score works</h2>
                     <ul>
                       <li><strong>Score</strong> = the mean of a config's benchmark results. Only configs with every benchmark are ranked.</li>
-                      <li><strong>Thinking allowance</strong> = (time limit − time to read the prompt) × generation speed at that depth, capped by the config's context. The table shows it for an 8k-token prompt in a 5-minute task. An answer that doesn't finish inside it counts as wrong.</li>
+                      <li><strong>Answer cap</strong>: every answer may use the same number of tokens, thinking included. An answer cut off at the cap scores 0.</li>
                       <li><strong>Too close to call</strong>: scores within one combined standard error of each other share a rank, shown as "=2".</li>
                     </ul>
                   </section>
@@ -346,7 +342,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         title="How it's measured"
         tab="benchmarks"
         path="/methodology"
-        description="How Local Inference benchmarks models on one RTX 3090: the chat benchmark, explicit engine flags, GPU telemetry, power and efficiency, throttling and limits."
+        description="How Local Inference measures models on one RTX 3090: LiveBench under a fixed answer cap, the chat benchmark, explicit engine flags, GPU telemetry, power and efficiency, and limits."
       >
         <Methodology {...getHardware(db)} />
       </Layout>,
@@ -627,13 +623,12 @@ const CapabilityTable = (props: { groups: BoardGroup[]; benchmarks: string[] }) 
           <th class="num">Score</th>
           {props.benchmarks.map((key, i) => <th class={i === 0 ? 'num grp-start' : 'num'}>{key}</th>)}
           <th class="num grp-start">Chat t/s</th>
-          <th class="num">Thinking allowance</th>
         </tr>
       </thead>
       <tbody>
         {props.groups.map((g) => (
           <>
-            <tr class="group-row"><td colspan={props.benchmarks.length + 5}>{g.title}</td></tr>
+            <tr class="group-row"><td colspan={props.benchmarks.length + 4}>{g.title}</td></tr>
             {g.rows.map(({ s, rankLabel, tieNote }) => (
               <tr>
                 <td class="num rank" title={tieNote}>{rankLabel}</td>
@@ -654,7 +649,6 @@ const CapabilityTable = (props: { groups: BoardGroup[]; benchmarks: string[] }) 
                   );
                 })}
                 <td class="num grp-start">{s.speed ? num(s.speed.value) : DASH}</td>
-                <td class="num">{allowanceText(s.allowance, s.allowanceCapped)}</td>
               </tr>
             ))}
           </>
@@ -674,9 +668,9 @@ const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
       <section class="tiles">
         <Tile label="Score" value={s.score ? num(s.score.value, 1) : DASH} unit={s.score ? `± ${num(s.score.stderr, 1)}` : undefined} />
         <Tile
-          label="Thinking allowance"
-          value={allowanceText(s.allowance, s.allowanceCapped)}
-          note={`${depthLabel(HEADLINE_PROMPT_TOKENS)}-token prompt, 5-minute task`}
+          label="Answer cap"
+          value={capText(props.cfg.evalsQuick?.cap_tokens ?? props.cfg.evalsDeep?.cap_tokens)}
+          note="per answer, thinking included"
         />
       </section>
       <div class="table-wrap">
@@ -684,10 +678,8 @@ const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
           <thead>
             <tr>
               <th>Benchmark</th>
-              <th>Tier</th>
               <th class="num">Solved</th>
               <th class="num">Tasks</th>
-              <th class="num">Allowance</th>
               <th class="num">Length stops</th>
               <th class="num">s / task</th>
               <th>Harness</th>
@@ -704,10 +696,8 @@ const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
                     {e.task}
                     <div class="muted small">{e.metric}</div>
                   </td>
-                  <td>{run.tier}</td>
                   <td class="num">{v ? <>{num(v.value, 1)}<span class="muted small"> ± {num(v.stderr, 1)}</span></> : DASH}</td>
                   <td class="num">{e.n_tasks != null ? `${e.n_tasks}${e.attempts_per_task && e.attempts_per_task > 1 ? ` × ${e.attempts_per_task}` : ''}` : DASH}</td>
-                  <td class="num">{num(metric('eval_allowance_tokens'), 0)}</td>
                   <td class="num">{num(metric('eval_length_stops'), 0)}</td>
                   <td class="num">{num(metric('eval_seconds_per_task'), 0)}</td>
                   <td>{e.harness ?? DASH}{e.harness_version ? <span class="muted small"> {e.harness_version}</span> : ''}</td>
@@ -719,7 +709,7 @@ const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
         </table>
       </div>
       {(s.cfg.evalsQuick?.throttled || s.cfg.evalsDeep?.throttled) && (
-        <p class="warn">⚠ An eval run hit throttling. Quick-tier allowances were fixed in advance, so those results still count; a throttled deep-tier run is shown but never ranked.</p>
+        <p class="warn">⚠ An eval run hit throttling. Its scores still count, since the answer cap doesn't depend on speed; its timings may be slow.</p>
       )}
     </>
   );

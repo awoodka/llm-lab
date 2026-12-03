@@ -165,8 +165,8 @@ test('the model page opens on the ranked config and shows every benchmark behind
   const { html } = await get(app, `/m/${MODEL}`);
   assert.match(html, /<h2>Capability<\/h2>/);
   assert.match(html, /Score<\/div><div class="tile-value">26\.7/, 'it defaults to the ranked config');
-  assert.match(html, /<td>bench_c<div class="muted small">accuracy<\/div><\/td><td>deep<\/td>/);
-  assert.match(html, /192 tokens \(context limit\)/, 'the thinking allowance, capped by this config context');
+  assert.match(html, /<td>bench_c<div class="muted small">accuracy<\/div><\/td>/);
+  assert.match(html, /Answer cap<\/div><div class="tile-value">32,768 tokens/, 'the cap the run recorded');
 
   const other = await get(app, `/m/${MODEL}?c=wide`);
   assert.match(other.html, /Score<\/div><div class="tile-value">35\.0/);
@@ -255,7 +255,9 @@ test('the methodology explains the chat benchmark and credits its source', async
   assert.match(html, /<h2 id="chat-benchmark">Chat benchmark<\/h2>/);
   assert.match(html, /Protocol and prompts adapted from <a href="https:\/\/github\.com\/syv-ai\/qwen38-27b-rtx3090">syv-ai\/qwen38-27b-rtx3090<\/a> \(Apache-2\.0\)/);
   assert.match(html, /never from counting chunks/);
-  assert.match(html, /250 W and holds its core clock at or below 1,625 MHz/);
+  assert.match(html, /stock 350 W power limit with no clock lock/);
+  assert.match(html, /872 questions/);
+  assert.doesNotMatch(html, /allowance|250 W|1,625/i);
 });
 
 test('chat-benchmark pages never show tailnet addresses, local paths or emails', async () => {

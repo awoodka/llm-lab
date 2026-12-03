@@ -3,7 +3,7 @@ import { num } from '../format.ts';
 /**
  * "How it's measured". Keep in step with the lab code: lab/src/lab/bench/http_chat.py (chat benchmark),
  * lab/src/lab/telemetry.py (sampling, throttle bits), lab/src/lab/gpu/hosted.py (clean start),
- * lab/src/lab/catalog.py (config hash).
+ * lab/src/lab/catalog.py (config hash), lab/src/lab/evals/cap.py (answer cap), lab/src/lab/evals/drivers/livebench.py.
  */
 export const Methodology = (props: { hardware: Record<string, any>[]; builds: Record<string, any>[] }) => (
   <article class="prose">
@@ -23,10 +23,7 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
             CUDA {h.cuda}); {h.cpu_model} with {h.cpu_threads_visible} threads; {Math.round(h.ram_mb / 1024)} GB of RAM.
           </li>
         ))}
-        <li>
-          The host caps the GPU at 250 W and holds its core clock at or below 1,625 MHz from boot, a conservative power
-          setup. Prompt processing gives up a few percent to it; generation speed doesn't change.
-        </li>
+        <li>The GPU runs at its stock 350 W power limit with no clock lock.</li>
         {props.builds.length > 0 && <li>Engine builds: {props.builds.map((b) => `${b.engine}@${b.commit_sha ?? '?'}`).join(', ')}.</li>}
       </ul>
     ) : (
@@ -106,40 +103,26 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
       </li>
     </ul>
 
-    <h2>Capability evals</h2>
+    <h2>Quality: LiveBench</h2>
     <p>
-      Speed alone doesn't say whether a model can do the work, so each config is also scored on what it solves. Every
-      benchmark runs against the config's own server, with its own settings, and reports the percent of tasks solved with
-      a standard error.
+      Speed alone doesn't say whether a model can do the work, so each config is also scored on{' '}
+      <a href="https://livebench.ai">LiveBench</a> v1, the 2024-11-25 release: 872 questions across data analysis,
+      instruction following, math, reasoning and language. Coding is left out for now.
     </p>
     <ul>
-      <li>Only configs with every benchmark are ranked. The rest are listed by the mean of what they have.</li>
+      <li>Answers are graded locally by LiveBench's own scorers. Most questions score 0 or 1; some give partial credit.</li>
       <li>
-        Each config is evaluated exactly as it serves chat, including thinking where it has it. Thinking tokens come out
-        of the allowance, so reasoning is paid for rather than free. The chat benchmark turns thinking off.
+        Each config is evaluated exactly as it serves chat, against its own server, thinking included where it has it.
       </li>
-    </ul>
-
-    <h2>The thinking allowance</h2>
-    <p>
-      Speed matters here because it buys reasoning, not because a fast answer is worth more. Each task gives a config a
-      token budget instead of a stopwatch: what it could generate within the time limit at its own measured speed, after
-      reading the prompt.
-    </p>
-    <ul>
-      <li>Allowance = (time limit − time to read the prompt) × generation speed at that prompt's depth, capped by the context left.</li>
-      <li>Both figures come from the config's published speed run, so the budget is fixed before the benchmark starts and never drifts with load.</li>
       <li>
-        Generation speed comes from the chat benchmark at an empty context and is applied at every depth. Generation slows
-        as context fills, so deep in a long context that budget is generous.
+        Every answer gets the same token cap, thinking included, whatever the config's speed. An answer cut off at the
+        cap scores 0. Each model page shows the cap its run used.
       </li>
-      <li>Thinking tokens count against it. An answer that doesn't finish inside its allowance is wrong.</li>
+      <li>Speed is measured separately, with the chat benchmark above.</li>
       <li>
-        A task that takes several requests shares one time limit. Each request is charged
-        for the prompt tokens the server hadn't already cached and for its output, at the measured speeds, and the next
-        request gets what's left.
+        v1's questions are from 2024 and may be in newer models' training data. Compare setups of one model with each
+        other rather than trusting the absolute scores.
       </li>
-      <li>A faster config gets more room to think in the same 5 minutes; a model that finishes early gains nothing from extra speed.</li>
     </ul>
 
     <h2>The score</h2>
@@ -153,7 +136,8 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
     <p>
       A run is flagged as throttled if the GPU reports hardware slowdown, thermal slowdown or a hardware power brake at any
       point. Running into the card's configured power limit is expected and doesn't count. Throttled runs stay visible with a
-      tag, but they never feed the headline numbers.
+      tag. A throttled chat benchmark never feeds the headline numbers; a throttled LiveBench run still counts, since
+      the answer cap doesn't depend on speed.
     </p>
 
     <h2>Reproducibility</h2>
@@ -167,12 +151,9 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
     <ul>
       <li>They describe this one machine, not every RTX 3090.</li>
       <li>Speed runs measure one request at a time with eight real prompts. That is not multi-user serving throughput.</li>
-      <li>
-        The benchmarks use fixed subsets: 30 tasks carry roughly ±9 points of error near 50%, which is what the error bars
-        and shared ranks are for.
-      </li>
+      <li>Every score carries a standard error; configs too close to call share a rank.</li>
       <li>Each config is benchmarked with one sampling setup, the one it serves chat with. Another setting might score differently.</li>
-      <li>Models may have seen public benchmarks during training, which would flatter them.</li>
+      <li>Models may have seen LiveBench v1's 2024 questions during training, which would flatter them.</li>
       <li>Output quality (perplexity, KL divergence) isn't measured yet.</li>
     </ul>
   </article>
