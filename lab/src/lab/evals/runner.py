@@ -1,7 +1,7 @@
 """Run a tier of capability benchmarks against one config.
 
 The shape of a session: take the GPU (chat pauses), start the config's own server exactly as it is
-launched for chat, put the allowance proxy in front of it, then work through the tasks, checkpointing
+launched for chat, put the capping proxy in front of it, then work through the tasks, checkpointing
 each answer as it is graded. `--stop-at` ends a sitting cleanly and `--resume` picks it up, so a
 15-hour tier can be run across several nights and still score as one run.
 
@@ -28,7 +28,7 @@ from lab.catalog import ConfigSpec, ModelSpec
 from lab.engines.base import get_engine
 from lab.engines.process import ServerProcess
 from lab.evals import registry
-from lab.evals.allowance import DEEP_LIMIT_S, QUICK_LIMIT_S, Allowance, from_speed_bundle, latest_speed_bundle
+from lab.evals.cap import Cap
 from lab.evals.drivers import get_driver
 from lab.evals.drivers.base import Subset, Task, check_against_pin
 from lab.evals.proxy import AllowanceProxy
@@ -45,6 +45,10 @@ TELEMETRY_INTERVAL_S = 10.0
 TELEMETRY_PUBLISH_S = 60.0
 #: An infrastructure failure gets this many extra goes before the task is excluded.
 RETRIES = 2
+#: How long one answer may take before it counts as an infrastructure failure: the whole cap at a slow config's speed.
+REQUEST_TIMEOUT_S = 2 * 3600.0
+
+
 def _say(msg: str) -> None:
     """Progress, on a pipe that may already be gone: an ssh drop must not kill a run that has hours left."""
     try:
@@ -131,7 +135,7 @@ class EvalSession:
             outcome = driver.grade(task, text)
             record.error = None
             record.seconds += round(time.monotonic() - started, 2)
-            record.passed = outcome.passed
+            record.score = outcome.score
             record.extracted = outcome.extracted
             record.detail = outcome.detail
             record.prompt_tokens = usage.get("prompt_tokens") or 0
@@ -139,10 +143,10 @@ class EvalSession:
             record.reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
             record.finish_reason = choice.get("finish_reason")
             # The size the proxy enforced, not a recomputation from the server's count.
-            record.allowance = int(r.headers.get("x-lab-allowance") or self.proxy.allowance.for_prompt(record.prompt_tokens))
-            # An answer that ran out of allowance is unfinished, which the benchmark scores as wrong.
+            record.allowance = int(r.headers.get("x-lab-allowance") or self.proxy.cap.for_prompt(record.prompt_tokens))
+            # An answer that hit the cap is unfinished, which scores 0 whatever a grader makes of it.
             if record.finish_reason == "length":
-                record.passed = False
+                record.score = 0.0
             reply = {k: message[k] for k in ("reasoning_content", "reasoning", "content", "tool_calls") if message.get(k)}
             return record, reply
         raise AssertionError("unreachable")
@@ -175,8 +179,8 @@ class EvalSession:
             for job in jobs:
                 work(job)
         else:
-            # Not `with`: its exit waits for every in-flight answer, and one may have the whole task
-            # limit left to run. A stop or a Ctrl-C should end the sitting now, not in twenty minutes.
+            # Not `with`: its exit waits for every in-flight answer, and one may have the whole cap
+            # left to generate. A stop or a Ctrl-C should end the sitting now, not in twenty minutes.
             pool = ThreadPoolExecutor(max_workers=parallel)
             try:
                 for future in [pool.submit(work, job) for job in jobs]:
@@ -197,7 +201,6 @@ def run_evals(
     stop_at: str | None = None,
     wait: bool = False,
     keep_paused: bool = False,
-    published_speed_only: bool = True,
     cli_args: str = "lab eval",
 ) -> RunDir:
     model, cfg = catalog.load_config(ref)
@@ -205,7 +208,7 @@ def run_evals(
     benches = _benchmarks(benchmark_keys, tier, prior)
     deadline = parse_stop_at(stop_at)
 
-    # Everything that can fail without the GPU fails here: datasets, pins, and the sizing.
+    # Everything that can fail without the GPU fails here: datasets, pins and a missing grader.
     subsets: dict[str, Subset] = {}
     for bench in benches:
         driver = get_driver(bench.key)
@@ -214,11 +217,12 @@ def run_evals(
         if limit:
             subset = Subset(name=f"{subset.name}[:{limit}]", tasks=subset.tasks[:limit], source=subset.source)
         subsets[bench.key] = subset
-    allowance = _allowance_for(model, cfg, tier, published_speed_only, prior)
+    # A run keeps the cap it started with, even if CAP_TOKENS has changed since.
+    cap = Cap.from_raw(prior.run.raw["cap"]) if prior is not None else Cap(ctx=cfg.params.ctx)
 
     rd, bundle, resumed = _open_run(ref, model, cfg, tier, cli_args, resume)
     engine = get_engine(model.engine, cfg)
-    _hold_run_to_its_start(rd, bundle, engine, benches, allowance, resumed)
+    _hold_run_to_its_start(rd, bundle, engine, benches, cap, resumed)
     ctx = _ctx(rd, bundle, time.monotonic())
     dialect = engine.dialect(model, cfg)
     try:
@@ -251,9 +255,8 @@ def run_evals(
                         f"the server did not report how it is set up ({props['error']}); a run has to record how it "
                         "sampled and which tool mode it used, so this would publish a number nobody can trace")
                 attempts_note = None
-                with AllowanceProxy(base_url, allowance, dialect=dialect, log_path=rd.logs / "requests.jsonl") as proxy:
-                    limit_s = allowance.limit_s or DEEP_LIMIT_S
-                    sess = EvalSession(proxy, checkpoint, f"{model.slug}/{cfg.slug}", deadline, request_timeout=limit_s * 4 + 120)
+                with AllowanceProxy(base_url, cap, dialect=dialect, log_path=rd.logs / "requests.jsonl") as proxy:
+                    sess = EvalSession(proxy, checkpoint, f"{model.slug}/{cfg.slug}", deadline, request_timeout=REQUEST_TIMEOUT_S)
                     for bench in benches:
                         attempts = attempts_override or bench.attempts
                         if attempts > 1 and _greedy(props):
@@ -306,7 +309,7 @@ def run_evals(
     if stopped_early or not _complete(checkpoint, benches, subsets, attempts_override):
         _say(f"\nsitting over; resume with: lab eval {ref} --tier {tier} --resume {rd.path.name}")
         return rd
-    _finish(rd, bundle, checkpoint, benches, subsets, tel, tier, session_started)
+    _finish(rd, bundle, checkpoint, benches, subsets, tel, session_started)
     return rd
 
 
@@ -321,17 +324,6 @@ def _benchmarks(keys: list[str] | None, tier: str, prior) -> list[Benchmark]:
         return requested
     had = prior.run.raw.get("benchmarks") or list(prior.run.raw.get("subsets") or {})
     return registry.resolve(list(dict.fromkeys([*had, *(b.key for b in requested)])), tier)  # type: ignore[arg-type]
-
-
-def _allowance_for(model: ModelSpec, cfg: ConfigSpec, tier: str, published_only: bool, prior=None) -> Allowance:
-    if prior is not None and prior.run.raw.get("allowance"):
-        # A run keeps the sizing it started with, even if a newer speed run has been published since.
-        return Allowance.from_raw(prior.run.raw["allowance"])
-    if tier == "deep":
-        # Wall-clock limited per task: a request is capped only by the context it has left.
-        return Allowance(ctx=cfg.params.ctx, limit_s=None)
-    speed = latest_speed_bundle(catalog.config_hash(model, cfg), published_only=published_only)
-    return from_speed_bundle(speed, limit_s=QUICK_LIMIT_S)
 
 
 def _open_run(ref: str, model: ModelSpec, cfg: ConfigSpec, tier: str, cli_args: str, resume: str | None):
@@ -350,9 +342,9 @@ def _open_run(ref: str, model: ModelSpec, cfg: ConfigSpec, tier: str, cli_args: 
     return ctx.rd, ctx.bundle, False
 
 
-def _hold_run_to_its_start(rd: RunDir, bundle, engine, benches, allowance: Allowance, resumed: bool) -> None:
+def _hold_run_to_its_start(rd: RunDir, bundle, engine, benches, cap: Cap, resumed: bool) -> None:
     """A run spread over several sittings must still be one measurement: same engine build, same
-    allowance. Check that on resume; record it before anything runs."""
+    cap. Check that on resume; record it before anything runs."""
     raw = bundle.run.raw
     if resumed:
         build = engine.build_info()
@@ -367,12 +359,12 @@ def _hold_run_to_its_start(rd: RunDir, bundle, engine, benches, allowance: Allow
         bundle.eval_results = []
         bundle.metrics = []
     raw["benchmarks"] = [b.key for b in benches]
-    raw["allowance"] = allowance.as_raw()
+    raw["cap"] = cap.as_raw()
     rd.save(bundle)
 
 
 def _task_tag(bench: Benchmark, task: Task, attempt: int) -> str:
-    """How the proxy files one attempt's requests: its log, its stats and its share of the time limit."""
+    """How the proxy files one attempt's requests: its log, its stats and its cache scope."""
     return f"{bench.key}:{task.id}#{attempt}"
 
 
@@ -395,7 +387,7 @@ def _transcript_writer(rd: RunDir):
             fh.write(json.dumps({
                 "benchmark": bench.key, "task": task.id, "attempt": attempt,
                 "messages": task.messages, "reply": reply, "expected": task.answer,
-                "extracted": record.extracted, "passed": record.passed,
+                "extracted": record.extracted, "score": record.score, "detail": record.detail,
                 "finish_reason": record.finish_reason, "completion_tokens": record.completion_tokens,
                 "reasoning_tokens": record.reasoning_tokens,
             }) + "\n")
@@ -438,14 +430,14 @@ def _complete(checkpoint: Checkpoint, benches, subsets, attempts_override: int |
     return True
 
 
-def _finish(rd: RunDir, bundle, checkpoint: Checkpoint, benches, subsets, tel, tier: str, session_started: float) -> None:
+def _finish(rd: RunDir, bundle, checkpoint: Checkpoint, benches, subsets, tel, session_started: float) -> None:
     results: list[EvalResult] = []
     all_metrics: list[Metric] = []
     for b in benches:
         attempts = checkpoint.for_benchmark(b.key)
         subset = subsets[b.key]
         results.append(score(b, attempts, subset_id=subset.id, harness_version=lab_version(), n_planned=len(subset.tasks)))
-        all_metrics += metrics(b, attempts, quick=tier == "quick")
+        all_metrics += metrics(b, attempts)
     bundle.eval_results = results
     finish_ok(_ctx(rd, bundle, session_started), all_metrics, tel, telemetry_every_s=TELEMETRY_PUBLISH_S)
     # finish_ok saw only this sitting; the run's duration and throttling cover every sitting it took.

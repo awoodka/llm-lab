@@ -35,15 +35,18 @@ Every model runs on vLLM, configured for a single user.
 |---|------|--------|
 | 1 | Rebuild hosting at 350 W on the new host | Done. `64k-dflash2` is promoted and answered a real chat request. `lab-recover.timer` is on and linger is enabled. |
 | 2 | Remove llama.cpp and the old benchmarks | Done on `rework/integration`. Lab and web tests pass. |
-| 3 | LiveBench v1 with a fixed cap | Next. Steps below. |
+| 3 | LiveBench v1 with a fixed cap | In progress. The driver, the grader environment, the fixed cap and the question pin are in place on `rework/livebench`. Calibration and the comparison runs are not done. |
 | 4 | A generic single-user vLLM launcher with LoRA support | Not started. It serves any model, not only Qwen3.8. It runs 2 to 4 slots, because Open WebUI sends background requests (titles, tags) beside the chat. |
 | 5 | Lab mode | Not started. Switching the chat off persists until it is switched back on. The site shows the reason, for example "training". |
 
 ### Step 3 in order
 
-1. A LiveBench v1 driver in `lab/src/lab/evals/drivers/`, registered in `evals/registry.py`. It writes the lab's
-   existing run format, one result per question with its category, length stop and token counts.
-2. A fixed cap in place of `evals/allowance.py`.
+1. Done. A LiveBench v1 driver in `lab/src/lab/evals/drivers/`, registered in `evals/registry.py` as `livebench`.
+   It writes the lab's existing run format, one result per question with its category, length stop and token
+   counts. Scores are fractions from 0 to 1, and a run publishes one score per category. `scripts/setup-livebench.sh`
+   builds the grader's own venv. 872 questions, without coding, pinned in `lab/subsets/livebench.json`.
+2. Done. A fixed cap in place of `evals/allowance.py`: `CAP_TOKENS` in `evals/cap.py`, 32,768 until calibration
+   sets it. `lab eval` no longer needs a speed run.
 3. Calibration. Run the full stack at the largest cap and record the measured wall time, which shows whether a
    full run per setup is practical or needs a fixed subset that keeps every category.
 4. The comparison set, each with `lab bench` and `lab eval`:

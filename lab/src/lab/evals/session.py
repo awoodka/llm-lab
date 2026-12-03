@@ -20,12 +20,15 @@ MAX_EXCLUDED_FRACTION = 0.10
 
 @dataclass
 class Attempt:
-    """One answer, graded. `excluded` marks an infrastructure failure, which is not a model failure."""
+    """One answer, graded. `excluded` marks an infrastructure failure, which is not a model failure.
+
+    `score` is in [0, 1]: most graders give 0 or 1, some give partial credit.
+    """
 
     benchmark: str
     task: str
     attempt: int
-    passed: bool = False
+    score: float = 0.0
     extracted: str | None = None
     seconds: float = 0.0
     prompt_tokens: int = 0
@@ -87,11 +90,11 @@ def counted(attempts: list[Attempt]) -> list[Attempt]:
 
 
 def task_scores(attempts: list[Attempt]) -> dict[str, float]:
-    """Per task: the share of its attempts that passed. Excluded tasks don't count either way."""
+    """Per task: the mean score of its attempts. Excluded tasks don't count either way."""
     by_task: dict[str, list[Attempt]] = {}
     for a in counted(attempts):
         by_task.setdefault(a.task, []).append(a)
-    return {task: statistics.fmean(a.passed for a in xs) for task, xs in by_task.items() if xs}
+    return {task: statistics.fmean(a.score for a in xs) for task, xs in by_task.items() if xs}
 
 
 def score(bench: Benchmark, attempts: list[Attempt], *, subset_id: str, harness_version: str, n_planned: int) -> EvalResult:
@@ -123,8 +126,9 @@ def score(bench: Benchmark, attempts: list[Attempt], *, subset_id: str, harness_
     )
 
 
-def metrics(bench: Benchmark, attempts: list[Attempt], *, quick: bool) -> list[Metric]:
-    """What the run cost per task, published under the benchmark's key so the site can show it."""
+def metrics(bench: Benchmark, attempts: list[Attempt]) -> list[Metric]:
+    """What the run cost per task, and its score per category where the grader reports one, published under
+    the benchmark's key so the site can show them."""
     used = counted(attempts)
     tasks = {a.task for a in used}
     n = len(tasks) or 1
@@ -133,11 +137,21 @@ def metrics(bench: Benchmark, attempts: list[Attempt], *, quick: bool) -> list[M
         Metric(key="eval_tokens_per_task", method=bench.key, value=round(sum(a.completion_tokens for a in used) / n, 1), unit="tokens", n=len(tasks)),
         Metric(key="eval_length_stops", method=bench.key, value=sum(a.finish_reason == "length" for a in used), unit="count"),
         Metric(key="eval_excluded", method=bench.key, value=len(excluded_tasks(attempts)), unit="count"),
+        # Answers the grader itself failed on and scored 0, as LiveBench does (lab.evals.drivers.livebench).
+        Metric(key="eval_grader_errors", method=bench.key, value=sum("eval_error" in a.detail for a in used), unit="count"),
     ]
-    if quick and used:
+    if used:
         out.append(
             Metric(key="eval_allowance_tokens", method=bench.key, value=round(statistics.fmean(a.allowance for a in used), 1), unit="tokens")
         )
+    category = {a.task: a.detail["category"] for a in used if "category" in a.detail}
+    by_category: dict[str, list[float]] = {}
+    for task, value in task_scores(attempts).items():
+        if task in category:
+            by_category.setdefault(category[task], []).append(value)
+    for name, values in sorted(by_category.items()):
+        out.append(Metric(key=f"eval_score_{name}", method=bench.key, value=statistics.fmean(values),
+                          stddev=statistics.stdev(values) if len(values) > 1 else None, unit="fraction", n=len(values)))
     # Only when every counted attempt has the server's count: a mean over some of them would read as the whole.
     if used and all(a.reasoning_tokens is not None for a in used):
         out.append(Metric(key="eval_reasoning_tokens_per_task", method=bench.key,
@@ -149,4 +163,4 @@ def progress(bench: Benchmark, attempts: list[Attempt], n_planned: int) -> str:
     done = len({a.task for a in counted(attempts)})
     scores = task_scores(attempts)
     solved = statistics.fmean(scores.values()) if scores else 0.0
-    return f"{bench.key}: {done}/{n_planned} tasks, {solved:.1%} solved so far"
+    return f"{bench.key}: {done}/{n_planned} tasks, scoring {solved:.1%} so far"

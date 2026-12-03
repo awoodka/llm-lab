@@ -33,7 +33,7 @@ class Row:
     benchmark: str
     task: str
     attempt: int
-    passed: bool
+    score: float
     excluded: bool
     finish_reason: str | None
     seconds: float
@@ -70,7 +70,8 @@ def load_rows(run_dir: Path, words: tuple[str, ...] = DEFAULT_WORDS) -> list[Row
         else:
             tokens, source = a.get("completion_tokens") or 0, "completion"
         text = reasoning_text(reply)
-        row = Row(benchmark=a["benchmark"], task=a["task"], attempt=a["attempt"], passed=bool(a.get("passed")),
+        score = a["score"] if "score" in a else bool(a.get("passed"))  # runs from before partial credit
+        row = Row(benchmark=a["benchmark"], task=a["task"], attempt=a["attempt"], score=float(score),
                   excluded=bool(a.get("excluded")), finish_reason=a.get("finish_reason"), seconds=a.get("seconds") or 0.0,
                   completion_tokens=a.get("completion_tokens") or 0, reasoning_tokens=tokens, reasoning_source=source)
         if text is not None:
@@ -104,7 +105,7 @@ def bootstrap_ci(deltas: list[float], seed: int = 0) -> tuple[float, float] | No
 
 def summarize(rows: list[Row], words: tuple[str, ...]) -> dict[str, Any]:
     used = counted(rows)
-    scores = task_means(used, lambda r: r.passed)
+    scores = task_means(used, lambda r: r.score)
     values = list(scores.values())
     texts = [r for r in used if r.words is not None]
     n_words = sum(r.words or 0 for r in texts)
@@ -133,7 +134,7 @@ def summarize(rows: list[Row], words: tuple[str, ...]) -> dict[str, Any]:
 def paired(rows: list[Row], base: list[Row]) -> dict[str, Any]:
     """Task-paired differences against a baseline, over the tasks both counted."""
     run_used, base_used = counted(rows), counted(base)
-    acc, base_acc = task_means(run_used, lambda r: r.passed), task_means(base_used, lambda r: r.passed)
+    acc, base_acc = task_means(run_used, lambda r: r.score), task_means(base_used, lambda r: r.score)
     tok, base_tok = task_means(run_used, lambda r: r.reasoning_tokens), task_means(base_used, lambda r: r.reasoning_tokens)
     common = sorted(set(acc) & set(base_acc))
     d_acc = [acc[t] - base_acc[t] for t in common]
@@ -149,8 +150,9 @@ def paired(rows: list[Row], base: list[Row]) -> dict[str, Any]:
         "reasoning_tokens_ratio": (sum(tok[t] for t in common) / sum(base_tok[t] for t in common)
                                    if common and sum(base_tok[t] for t in common) else None),
         "length_stops_delta": sum(r.finish_reason == "length" for r, _ in pairs) - sum(b.finish_reason == "length" for _, b in pairs),
-        # Attempts the baseline passed and this run failed, net of the reverse: the pilot's "disaster" count.
-        "net_new_failures": sum((not r.passed) and b.passed for r, b in pairs) - sum(r.passed and not b.passed for r, b in pairs),
+        # Score the baseline had and this run lost, summed over paired attempts. With pass/fail grading that is
+        # the attempts newly failed net of the newly passed: the pilot's "disaster" count.
+        "net_new_failures": sum(b.score - r.score for r, b in pairs),
         "paired_attempts": len(pairs),
     }
 
@@ -219,7 +221,7 @@ def render(records: list[dict[str, Any]], words: tuple[str, ...], fmt: str) -> s
                 tok_d = "-" if t is None else f"{t:+.0f}" + ("" if not tci else f" [{tci[0]:+.0f}, {tci[1]:+.0f}]")
                 ratio = rec["vs_baseline_reasoning_tokens_ratio"]
                 cells += [acc_d, tok_d, "-" if ratio is None else f"{100 * (ratio - 1):+.1f}%",
-                          f"{rec['vs_baseline_length_stops_delta']:+d}", f"{rec['vs_baseline_net_new_failures']:+d}"]
+                          f"{rec['vs_baseline_length_stops_delta']:+d}", f"{rec['vs_baseline_net_new_failures']:+g}"]
             else:
                 cells += ["baseline"] + ["-"] * 4
         lines.append(cells)

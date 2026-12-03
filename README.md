@@ -21,8 +21,9 @@ a plain W4A16 quant of Qwen3.8 27B, then the same quant with DFlash2, then the h
 `lab bench`, quality from `lab eval`, plotted against each other. [docs/plan.md](docs/plan.md) has the decisions,
 the steps and their status.
 
-Until LiveBench lands, `lab eval` has no benchmarks registered. The earlier thinking-levers work lives on in the
-[fork](https://github.com/awoodka/qwen38-27b-rtx3090) and in `lab runs thinking` and `lab runs markers`.
+LiveBench is registered as `lab eval`'s one benchmark, with its grader and a fixed answer cap in place. The
+calibration run that sets the cap and the comparison runs haven't been done yet. The earlier thinking-levers work
+lives on in the [fork](https://github.com/awoodka/qwen38-27b-rtx3090) and in `lab runs thinking` and `lab runs markers`.
 
 ## Workflow
 
@@ -39,7 +40,7 @@ uv run lab serve qwen3.8-27b-w4a16-autoround-fast/32k --host 0.0.0.0
 
 # benchmark and score → inspect → publish
 uv run lab bench qwen3.8-27b-w4a16-autoround-fast/32k
-uv run lab eval qwen3.8-27b-w4a16-autoround-fast/32k --tier quick     # once LiveBench is registered
+uv run lab eval qwen3.8-27b-w4a16-autoround-fast/32k
 uv run lab runs ls --unpublished
 uv run lab publish <run-dir-name-or-id>
 
@@ -122,17 +123,39 @@ decoding packs several tokens into one. Every request must be cold, so each gets
 ## Capability evals
 
 ```sh
-uv run lab eval <ref> --tier quick
-uv run lab eval <ref> --tier quick --benchmarks <key> --limit 2     # a smoke test; never publishable
-uv run lab eval <ref> --resume <run> --stop-at 07:30                # tiers can span several sittings
+scripts/setup-livebench.sh                                          # once: LiveBench's grader venv and questions
+uv run lab eval <ref>
+uv run lab eval <ref> --limit 2                                     # a smoke test; never publishable
+uv run lab eval <ref> --resume <run> --stop-at 07:30                # a run can span several sittings
 ```
 
+The benchmark is **LiveBench v1**, its 2024-11-25 release: 872 questions in five categories (data analysis 150,
+instruction following 200, language 140, math 232, reasoning 150), asked of the config's own server and graded by
+LiveBench's own scorers.
+
+- **Coding is left out.** Its grader runs the model's code, and the lab no longer has a sandbox to run it in.
+- **The grader lives apart.** `scripts/setup-livebench.sh` clones LiveBench at a pinned commit into
+  `~/livebench-v1` (`LAB_LIVEBENCH` moves it), gives it its own venv, and exports the release's questions to
+  `<models dir>/datasets/`, downloading through a Hugging Face cache under the models dir (`HF_HOME` if set). Its
+  dependencies (litellm, spaCy and more) never enter the lab's venv: the driver
+  (`lab/src/lab/evals/drivers/livebench.py`) talks to one long-lived `livebench_bridge.py` process in that venv,
+  one answer per line.
+- **Scores are LiveBench's, from 0 to 1.** Most tasks score 0 or 1; table reformatting, plot unscrambling, the
+  olympiad proofs and instruction following give partial credit. A run publishes the overall mean and one
+  `eval_score_<category>` per category.
+- **One deviation from LiveBench's own grading.** Where sympy can't decide a math (AMPS Hard) answer, LiveBench asks
+  gpt-5-mini. The lab gives it no OpenAI key, so those answers score 0 and count in `eval_grader_errors`. Graded
+  against their own ground truth, 96 of the 100 AMPS Hard questions score 1 without the tiebreaker.
+- **The question list is pinned.** `lab/subsets/livebench.json` holds the question ids (`lab eval-pin livebench`
+  writes it), and a run refuses a question set that has drifted from it.
+- **Every answer gets the same cap.** `CAP_TOKENS` in `lab/src/lab/evals/cap.py`, thinking included, or the context
+  the prompt leaves if that is less. A run records it under `raw.cap`. An answer that hits the cap
+  (`finish_reason == "length"`) scores 0. It is 32,768 until the calibration run in [docs/plan.md](docs/plan.md)
+  sets it, so eval needs no speed run first.
 - Each config is scored exactly as it serves chat, thinking included, against its own server.
 - The proxy (`lab/src/lab/evals/proxy.py`) is the only place request size is set. It counts every prompt with the
   server's own tokenizer and checks each answer against the server's usage.
-- A tier is scored as one run. `lab publish` refuses partial tiers and `--limit` smoke tests.
-- **Being replaced:** the per-task allowance (the tokens a config could generate in 5 minutes at its own speed) gives
-  way to one fixed token cap for every config, chosen once by a calibration run ([docs/plan.md](docs/plan.md)).
+- A run is published whole. `lab publish` refuses partial runs and `--limit` smoke tests.
 
 ### How a run spent its thinking
 

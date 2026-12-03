@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from typing import Literal
 
-Category = Literal["coding", "agents", "reasoning"]
 Tier = Literal["quick", "deep"]
 
 
@@ -11,7 +10,6 @@ Tier = Literal["quick", "deep"]
 class Benchmark:
     key: str
     name: str
-    category: Category
     tier: Tier
     #: Tasks in the pinned subset: the unit the standard error is over.
     n: int
@@ -20,7 +18,10 @@ class Benchmark:
     attempts: int = 1
 
 
-BENCHMARKS: list[Benchmark] = []
+BENCHMARKS: list[Benchmark] = [
+    # LiveBench v1's 2024-11-25 release without coding (lab.evals.drivers.livebench), one attempt per question.
+    Benchmark("livebench", "LiveBench v1 (2024-11-25)", "quick", 872, "mean score"),
+]
 
 BY_KEY = {b.key: b for b in BENCHMARKS}
 

@@ -263,7 +263,7 @@ def bench(
 @app.command("eval")
 def eval_cmd(
     ref: str,
-    tier: str = typer.Option("quick", help="quick (every config) or deep (configs worth a night each)"),
+    tier: str = typer.Option("quick", help="quick (the tier LiveBench is in) or deep (none registered)"),
     benchmarks: str | None = typer.Option(None, help="Comma-separated subset of the tier"),
     limit: int | None = typer.Option(None, help="First N tasks of each benchmark: a smoke test, never publishable"),
     attempts: int | None = typer.Option(None, help="Override attempts per task"),
@@ -272,7 +272,6 @@ def eval_cmd(
     stop_at: str | None = typer.Option(None, "--stop-at", help="End the sitting cleanly at HH:MM local time"),
     wait: bool = typer.Option(False, help="Queue behind a held GPU lock instead of failing"),
     keep_paused: bool = typer.Option(False, help="Leave the hosted model stopped afterwards"),
-    unpublished_speed: bool = typer.Option(False, help="Size allowances from a local speed run that isn't published yet"),
 ) -> None:
     """Run capability benchmarks against a config. Chat pauses while they run; publish separately."""
     from lab.evals.registry import missing_from_tier, tier_benchmarks
@@ -303,7 +302,6 @@ def eval_cmd(
         stop_at=stop_at,
         wait=wait,
         keep_paused=keep_paused,
-        published_speed_only=not unpublished_speed,
         cli_args=_cli_args(),
     )
     typer.echo("\n" + summarise(rd))

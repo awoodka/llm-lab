@@ -1,7 +1,7 @@
 """What a benchmark driver has to provide: a pinned set of tasks, and a verdict on one answer.
 
-A driver never talks to the model. The runner sends every request through the allowance proxy, so one
-place decides how long an answer may be and one log records what it cost.
+A driver never talks to the model. The runner sends every request through the proxy, so one place
+decides how long an answer may be and one log records what it cost.
 """
 
 import hashlib
@@ -27,7 +27,9 @@ class Task:
 
 @dataclass(frozen=True)
 class Outcome:
-    passed: bool
+    """A grade in [0, 1]. Most graders give 0 or 1; some give partial credit."""
+
+    score: float
     extracted: str | None = None
     detail: dict[str, Any] = field(default_factory=dict)
 
