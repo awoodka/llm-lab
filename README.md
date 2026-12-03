@@ -45,12 +45,31 @@ uv run lab publish <run-dir-name-or-id>
 
 # host the winner: it becomes the chat model
 uv run lab promote qwen3.8-27b-w4a16-autoround-fast/32k
+
+# lab mode: chat off until you turn it back on, and the site says why
+uv run lab mode lab --reason training
+uv run lab gpu run --label train/my-lora -- python train.py      # your own GPU work, under the lock
+uv run lab mode hosting                                          # chat comes back
+uv run lab mode                                                  # which mode, and since when
 ```
+
+The host runs in one of two modes. **Hosting** is the default: it serves the chat, and GPU jobs pause it only while
+they run. **Lab** keeps chat off for training and other work of your own. In lab mode:
+- Nothing brings chat back until `lab mode hosting`: not a finished job, not `lab-recover.timer`, not a reboot (the
+  hosted unit is disabled). `lab hosted start` and `lab promote` refuse and point at `lab mode hosting`.
+- The homepage says "Chat is off: <reason>" for as long as lab mode lasts. The recover timer repeats that report every
+  two minutes, in case the site missed it.
+- `lab bench`, `lab eval` and `lab serve` still work; they leave chat off when they finish.
+- Run your own GPU work under `state/gpu.lock`, through `lab gpu run --label <name> -- <command>` (it also checks the
+  power cap and waits for empty VRAM) or `flock -n lab/state/gpu.lock <command>`. The lock is what keeps a lab job
+  and your script off the card at once, and `lab mode hosting` refuses while it is held, because the chat unit can't
+  start until the lock is free.
 
 Guarantees:
 - Every knob is rendered explicitly as a launcher variable, so engine defaults never leak into results.
 - Configs are hash-locked: the site refuses a config slug that is republished with different settings.
-- GPU jobs take `state/gpu.lock`, stop the hosted model, wait for idle VRAM and a GPU below 45 °C, then restart the hosted model afterwards, even after a crash: `lab-recover.timer` puts chat back within two minutes.
+- GPU jobs take `state/gpu.lock`, stop the hosted model, wait for idle VRAM and a GPU below 45 °C, then restart the hosted model afterwards, even after a crash: `lab-recover.timer` puts chat back within two minutes. In lab mode they leave it off.
+- Lab mode persists in `state/mode.json` until `lab mode hosting`, and both `lab mode` commands converge when repeated.
 - GPU work refuses to start while the card's enforced power limit is above `LAB_MAX_POWER_W` (350 W by default, the 3090's stock limit).
 - A tier that runs for hours survives the terminal that started it: `lab eval` treats a dropped connection like Ctrl-C, saving its checkpoint and handing chat back, and resumes with `--resume`.
 - While a benchmark or `lab serve` has the GPU, the homepage shows the chat as paused and names the model. The report is best effort and never slows a benchmark: the site probes the model's health itself.

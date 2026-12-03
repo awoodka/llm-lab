@@ -156,11 +156,12 @@ export function apiRoutes(db: Db) {
   api.put('/hosted/pause', async (c) => {
     const parsed = PauseBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'invalid body', issues: parsed.error.issues.slice(0, 5) }, 400);
-    const { paused, reason, ref } = parsed.data;
+    const { paused, reason, ref, note } = parsed.data;
     db.prepare(
-      `INSERT INTO hosted_pause (id, paused, reason, ref, since) VALUES (1, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-       ON CONFLICT (id) DO UPDATE SET paused = excluded.paused, reason = excluded.reason, ref = excluded.ref, since = excluded.since`,
-    ).run(paused ? 1 : 0, reason, ref);
+      `INSERT INTO hosted_pause (id, paused, reason, ref, note, since) VALUES (1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       ON CONFLICT (id) DO UPDATE SET paused = excluded.paused, reason = excluded.reason, ref = excluded.ref, note = excluded.note,
+         since = excluded.since`,
+    ).run(paused ? 1 : 0, reason, ref, note ?? null);
     return c.json({ ok: true });
   });
 

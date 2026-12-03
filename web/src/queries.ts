@@ -194,7 +194,7 @@ export function getHosted(db: Db) {
 /** Latest pause report from `lab` (benchmarks and `lab serve` pause the hosted model), with the model's name if published. */
 export function getPause(db: Db) {
   return (db.prepare(
-    `SELECT p.paused, p.reason, p.ref, p.since, m.slug AS model_slug, m.name AS model_name
+    `SELECT p.paused, p.reason, p.ref, p.note, p.since, m.slug AS model_slug, m.name AS model_name
      FROM hosted_pause p LEFT JOIN models m ON m.slug = substr(p.ref, 1, instr(p.ref, '/') - 1) WHERE p.id = 1`,
   ).get() as PauseRow | undefined) ?? null;
 }

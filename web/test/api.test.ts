@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { before, test } from 'node:test';
 import { createApiApp, createPagesApp } from '../src/app.ts';
 import { openDb } from '../src/db.ts';
@@ -48,6 +52,30 @@ test('pause reports are validated and drive the public status line', async () =>
   assert.equal((await send(api, 'PUT', '/api/hosted/pause', { paused: false, reason: null, ref: null })).status, 200);
   const resumed = await (await createPagesApp(db, probe('offline')).request('/')).text();
   assert.match(resumed, /<strong>Offline<\/strong>/);
+});
+
+test('lab mode shows its reason on the homepage until hosting resumes', async () => {
+  const db = openDb(':memory:');
+  const api = createApiApp(db);
+  const lab = (note: unknown) => send(api, 'PUT', '/api/hosted/pause', { paused: true, reason: 'lab', ref: null, note });
+  assert.equal((await lab('x'.repeat(81))).status, 400);
+  assert.equal((await lab('<b>fine-tuning</b>')).status, 200);
+  const off = await (await createPagesApp(db, probe('offline')).request('/')).text();
+  assert.match(off, /<strong>Chat is off:<\/strong> &lt;b&gt;fine-tuning&lt;\/b&gt;/, 'the reason is shown as text, never markup');
+
+  assert.equal((await send(api, 'PUT', '/api/hosted/pause', { paused: true, reason: 'starting', ref: null })).status, 200);
+  assert.equal(getPause(db)?.note, null, 'leaving lab mode clears its reason');
+});
+
+test('a site database from before lab mode gains the note column', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'llmlab-')), 'lab.db');
+  const old = new DatabaseSync(path);
+  old.exec('CREATE TABLE hosted_pause (id INTEGER PRIMARY KEY CHECK (id = 1), paused INTEGER NOT NULL, reason TEXT, ref TEXT, since TEXT NOT NULL)');
+  old.exec("INSERT INTO hosted_pause VALUES (1, 1, 'bench', 'm/c', '2026-12-01T00:00:00Z'); PRAGMA user_version = 2");
+  old.close();
+  const db = openDb(path);
+  assert.equal(getPause(db)?.reason, 'bench');
+  assert.equal(getPause(db)?.note, null);
 });
 
 test('the hosted model shows on the site, and an old lab chat_url is ignored', async () => {

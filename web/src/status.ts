@@ -2,8 +2,9 @@
  * Live status of the hosted chat model, for the homepage and the benchmarks banner.
  *
  * Liveness comes from probing the model's /health on ai (cached, so public traffic can't hammer it). `lab` only
- * reports why the model is down: benchmarks and `lab serve` pause it. A probe that finds the model up or loading
- * always wins, so a lost "resume" report can never show a false pause.
+ * reports why the model is down: benchmarks and `lab serve` pause it, and lab mode turns it off until further
+ * notice. A probe that finds the model up or loading always wins, so a lost "resume" report can never show a false
+ * pause.
  */
 export type Probe = 'up' | 'starting' | 'offline';
 export type ProbeFn = () => Promise<Probe>;
@@ -49,6 +50,7 @@ export type PauseRow = {
   paused: number;
   reason: string | null;
   ref: string | null;
+  note: string | null;
   since: string;
   model_slug: string | null;
   model_name: string | null;
@@ -63,11 +65,14 @@ export const STARTING_FRESH_MS = 20 * 60 * 1000;
 
 export type HostingView =
   | { state: 'online' | 'starting' | 'offline'; hosted: HostedRow }
-  | { state: 'paused'; hosted: HostedRow; reason: PauseReason; model: { slug: string | null; name: string } };
+  | { state: 'paused'; hosted: HostedRow; reason: PauseReason; model: { slug: string | null; name: string } }
+  | { state: 'lab'; hosted: HostedRow; note: string };
 
 export function hostingView(probe: Probe, hosted: HostedRow, pause: PauseRow, nowMs = Date.now()): HostingView {
   if (probe === 'up') return { state: 'online', hosted };
   if (probe === 'starting') return { state: 'starting', hosted };
+  // Lab mode lasts as long as the operator wants, so unlike a job's pause it never goes stale.
+  if (pause?.paused && pause.reason === 'lab') return { state: 'lab', hosted, note: pause.note ?? 'lab work' };
   const age = pause ? nowMs - Date.parse(pause.since) : Number.POSITIVE_INFINITY;
   const reason = PAUSE_REASONS.find((r) => r === pause?.reason);
   if (pause?.paused && reason && age < PAUSE_FRESH_MS) {

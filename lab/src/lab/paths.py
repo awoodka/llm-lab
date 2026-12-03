@@ -12,6 +12,7 @@ GPU_LOCK = STATE / "gpu.lock"
 GPU_LOCK_HOLDER = STATE / "gpu.lock.json"
 HOSTED_SH = STATE / "hosted.sh"
 HOSTED_JSON = STATE / "hosted.json"
+LAB_MODE = STATE / "mode.json"  # present while in lab mode: chat stays off until `lab mode hosting`
 SETTINGS = ROOT / "settings.yaml"
 
 

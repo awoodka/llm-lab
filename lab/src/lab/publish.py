@@ -123,7 +123,7 @@ def put_hosted(config_hash: str | None) -> None:
 PAUSE_TIMEOUT = httpx.Timeout(1.0)
 
 
-def put_pause(paused: bool, reason: str | None = None, ref: str | None = None) -> bool:
+def put_pause(paused: bool, reason: str | None = None, ref: str | None = None, note: str | None = None) -> bool:
     """Tell the site why the hosted chat model is down, or that the pause is over.
 
     GPU jobs call this, so it never raises and gives up after about a second. A lost report is harmless:
@@ -136,7 +136,7 @@ def put_pause(paused: bool, reason: str | None = None, ref: str | None = None) -
     try:
         r = httpx.put(
             f"{url}/api/hosted/pause",
-            json={"paused": paused, "reason": reason, "ref": ref},
+            json={"paused": paused, "reason": reason, "ref": ref, "note": note},
             headers={"Authorization": f"Bearer {token}"},
             timeout=PAUSE_TIMEOUT,
         )

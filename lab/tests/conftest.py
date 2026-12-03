@@ -1,5 +1,6 @@
 import pytest
 
+from lab import paths
 from lab.schema import (
     BaseModelInfo,
     ConfigInfo,
@@ -47,3 +48,9 @@ def speed_bundle():
         )
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _hosting_mode(tmp_path, monkeypatch):
+    """Every test starts in hosting mode, whatever the real state/mode.json says."""
+    monkeypatch.setattr(paths, "LAB_MODE", tmp_path / "mode.json")
