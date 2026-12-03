@@ -240,6 +240,20 @@ test('the homepage leads with the fastest chat generation across engines', async
   assert.match(v.html, /Fastest chat generation<\/div><div class="tile-value">124<[\s\S]*Qwen3\.8 27B W4A16 AutoRound \(fast\)<\/a> · vLLM/);
 });
 
+test('status.json serves the lead speed tile, chat generation first, and 404s with no speed results', async () => {
+  const seededApp = createPagesApp(seeded(), probe('up'));
+  const res = await seededApp.request('/status.json');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await res.json(), { decode_tok_s: 175.9 }, 'the fixture\'s llama-bench generation at empty context');
+  assert.match((await get(seededApp, '/')).html, /Fastest generation<\/div><div class="tile-value">176</);
+
+  const chat = await createPagesApp(chatDb(), probe('up')).request('/status.json');
+  assert.deepEqual(await chat.json(), { decode_tok_s: 150.5 }, 'Gemma\'s chat run outranks every llama-bench number');
+
+  assert.equal((await createPagesApp(openDb(':memory:'), probe('up')).request('/status.json')).status, 404);
+});
+
 test('the speed table lists vLLM, sorts on chat speed and keeps llama-bench columns apart', async () => {
   const app = createPagesApp(chatDb(), probe('up'));
   const { html } = await get(app, '/benchmarks?view=speed');

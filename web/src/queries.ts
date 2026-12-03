@@ -421,6 +421,13 @@ export type SiteSummary = {
   efficient?: Highlight;
 };
 
+/** The homepage's lead speed tile, which compares like with like: the chat benchmark across engines when there is one. */
+export function leadSpeed(summary: SiteSummary): { label: string; x: Highlight } | undefined {
+  if (summary.fastestChat) return { label: 'Fastest chat generation', x: summary.fastestChat };
+  if (summary.fastest) return { label: 'Fastest generation', x: summary.fastest };
+  return undefined;
+}
+
 /**
  * Homepage headline numbers. Throttled runs never count, and each highlight compares one method only:
  * chat-benchmark numbers with each other, llama-bench numbers with each other.
