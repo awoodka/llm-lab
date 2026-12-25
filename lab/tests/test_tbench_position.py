@@ -143,6 +143,17 @@ def test_a_task_that_ended_otherwise_breaks_the_row_of_crashes(between):
     assert log.next.step == Step(1, "a"), "two tasks crashed it before t3 and two after, so no strike"
 
 
+@pytest.mark.parametrize("n", [3, 4])
+def test_a_few_tasks_that_always_crash_the_server_cost_those_tasks_and_not_the_model(n):
+    log = Log(plan("ab", tasks=10))
+    crashing = {f"t{2 * i}" for i in range(1, n + 1)}  # with a pass between them, until only they are left
+    while isinstance(todo := log.next, RunTask):
+        log.try_ends("model_server" if todo.step.ref == "a" and todo.task.id in crashing else PASS)
+    position = Position(log.plan, log.events)
+    assert position.failed == [] and position.health["a"].strikes == 0
+    assert {(step, task) for (step, task), a in position.attempts.items() if a.excluded} == {(Step(r, "a"), t) for r in (1, 2) for t in crashing}
+
+
 def test_models_with_a_strike_go_to_the_back_in_the_order_they_got_it():
     log = Log(plan("abc"))
     for _ in range(4):

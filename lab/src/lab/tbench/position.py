@@ -57,7 +57,7 @@ class Attempt:
 class Health:
     strikes: int = 0
     boot_failures: int = 0
-    #: The different tasks in a row whose last try ended with the model's server dead.
+    #: The tasks in a row whose first failure was the model's server dying.
     crashed: list[str] = field(default_factory=list)
 
     @property
@@ -95,11 +95,14 @@ class Position:
             case TryEnded(outcome=SetupFailed(cause="interrupted")):
                 pass  # counted when it started, like a try that a crash left without an end
             case TryEnded(ref=ref, outcome=SetupFailed(cause=cause)):
-                self.attempts[Step(event.round, ref), event.task].setup_failures += 1
+                attempt = self.attempts[Step(event.round, ref), event.task]
+                attempt.setup_failures += 1
                 crashed = self.health[ref].crashed
                 if cause != "model_server":
                     crashed.clear()
-                elif event.task not in crashed:
+                # Tasks to be tried again end up next to each other, so only a task's first failure can tell a model that
+                # crashes on everything from a few tasks that crash it.
+                elif attempt.setup_failures == 1:
                     crashed.append(event.task)
                     if len(crashed) == CRASHED_TASKS:
                         self._strike(ref)

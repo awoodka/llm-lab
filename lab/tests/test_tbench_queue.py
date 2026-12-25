@@ -6,6 +6,7 @@ import re
 import signal
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,20 @@ def test_a_model_that_never_boots_does_not_hold_up_the_others(world):
     assert world.events[-1]["detail"] == "did not finish: bad/c"
     report = world.lab("tbench", "report").stdout
     assert "bad/c   did not finish" in report and "1     good/c" in report
+
+
+def test_a_failed_boot_is_followed_by_a_pause(world):
+    world.plan(["a"], ["t1"])
+    (world.home / "a-no-boot").touch()
+    queue = world.start("tbench", "run", retry_s=60)
+    world.until(lambda: world.events)
+    time.sleep(1.5)  # without the pause, all four boots fail in this time
+    assert [e["event"] for e in world.events] == ["boot_failed"]
+    (world.home / "a-no-boot").unlink()
+    queue.terminate()
+    assert queue.wait(timeout=10) == 143
+    assert world.lab("tbench", "run").returncode == 0
+    assert [t[-1] for t in world.tries()] == ["pass"]
 
 
 def test_a_model_that_crashes_on_every_task_gets_a_second_chance_then_fails(world):

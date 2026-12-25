@@ -130,6 +130,7 @@ class Queue:
             except BootError as e:
                 _say(f"{todo.step.ref} did not boot: {e}")
                 self.log(BootFailed(at=now_iso(), ref=todo.step.ref, error_type=e.error_type))
+                time.sleep(self.retry_s)  # or a GPU that is broken for an hour would cost every model its place in minutes
             except (LockBusy, GpuBusy, PowerLimitTooHigh, pynvml.NVMLError) as e:
                 self._wait(todo.step, NotReady("the GPU", e))
             except NotReady as e:
