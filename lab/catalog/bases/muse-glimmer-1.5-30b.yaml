@@ -1,0 +1,6 @@
+slug: muse-glimmer-1.5-30b
+name: Muse Glimmer 1.5 30B
+family: muse-glimmer
+params_b: 27.9
+arch: dense
+hf_repo: meta-models/Muse-Glimmer-1.5-30B

@@ -9,10 +9,10 @@ A config is referenced as "<model>/<config>".
 
 import re
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, field_validator, model_validator
 
 from lab import paths
 from lab.schema import BaseModelInfo, ModelInfo, canonical_hash
@@ -27,7 +27,7 @@ class Strict(BaseModel):
 class Source(Strict):
     repo: str | None = None
     revision: str | None = None
-    path: str | None = None  # explicit local path; overrides HF resolution
+    path: str | None = None  # explicit local path (may start with ~); overrides HF resolution
 
 
 class BaseSpec(Strict):
@@ -44,7 +44,7 @@ class ModelSpec(Strict):
     slug: str
     name: str
     base: str
-    engine: Literal["vllm"] = "vllm"
+    engine: Literal["vllm", "llama.cpp"] = "vllm"
     format: str = "safetensors"
     quant: str
     bpw: float | None = None
@@ -117,15 +117,41 @@ class ServeParams(Strict):
         return self.tool_parser is not None
 
 
+class ScriptParams(Strict):
+    """A serving project's own start script, run from one pinned commit. The script picks the flags; `env` and
+    `extra_args` add to them. Every path is relative, because a run publishes its params."""
+
+    repo: str  # GitHub owner/name
+    commit: str  # full SHA; an upgrade is a new checkout and a new config slug
+    checkout: str  # directory name in the home directory; the script starts there
+    script: str  # inside the checkout; takes PORT from the environment and server flags as arguments
+    stamp: str  # inside the checkout; the file its installer leaves in the engine it patched
+    weights_env: str  # the variable the script reads the weights directory from
+    ctx_env: str  # the variable the script reads the context length from
+    ctx: int
+    env: dict[str, str] = Field(default_factory=dict)
+    extra_args: list[str] = Field(default_factory=list)
+
+    max_seqs: ClassVar[int] = 1  # both scripts are run with one request slot
+    tools: ClassVar[bool] = True
+
+    @model_validator(mode="after")
+    def _env_leaves_the_labs_own_alone(self) -> "ScriptParams":
+        if clash := sorted({"PORT", self.weights_env, self.ctx_env} & set(self.env)):
+            raise ValueError(f"params.env may not set {', '.join(clash)}; the lab sets those")
+        return self
+
+
 def _launch_kind(v: Any) -> str:
-    """A config with a `launcher` runs the syv-ai script; any other is a plain `vllm serve`."""
+    """`launcher`: the syv-ai Qwen3.8 script. `script`: another project's own. Neither: a plain `vllm serve`."""
     if isinstance(v, dict):
-        return "stack" if "launcher" in v else "serve"
-    return "stack" if isinstance(v, VllmParams) else "serve"
+        return "stack" if "launcher" in v else "script" if "script" in v else "serve"
+    return {VllmParams: "stack", ScriptParams: "script"}.get(type(v), "serve")
 
 
 LaunchParams = Annotated[
-    Annotated[VllmParams, Tag("stack")] | Annotated[ServeParams, Tag("serve")], Discriminator(_launch_kind)
+    Annotated[VllmParams, Tag("stack")] | Annotated[ServeParams, Tag("serve")] | Annotated[ScriptParams, Tag("script")],
+    Discriminator(_launch_kind),
 ]
 
 
@@ -187,7 +213,7 @@ def resolve_model_path(spec: ModelSpec, download: bool = False) -> Path:
     """Local path to the weights directory."""
     src = spec.source
     if src.path:
-        path = Path(src.path)
+        path = Path(src.path).expanduser()
         # vLLM weights live in the launcher checkout's models/, so a relative path is relative to that checkout.
         return path if path.is_absolute() else paths.QWEN_SERVING / path
     if not src.repo:

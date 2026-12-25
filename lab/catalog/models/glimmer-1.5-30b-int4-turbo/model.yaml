@@ -1,0 +1,15 @@
+slug: glimmer-1.5-30b-int4-turbo
+name: Muse Glimmer 1.5 30B INT4
+base: muse-glimmer-1.5-30b
+engine: llama.cpp
+format: gguf
+quant: Q4_K
+source:
+  repo: meta-models/Muse-Glimmer-1.5-30B-GGUF
+  revision: 916bf4e6737f6e99751310a7d4c569f21da516aa
+  path: ~/models/glimmer-turbo
+artifacts:
+  target_sha256: ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91
+  draft_sha256: f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2
+notes: Meta's Muse Glimmer 1.5 30B, trained for INT4 and released as GGUF, with Meta's DFlash drafter. It serves on
+  glimmer-turbo, a llama.cpp patched for this model on a 24 GB card. The file size includes the drafter.

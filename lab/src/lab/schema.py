@@ -31,7 +31,7 @@ class ModelInfo(BaseModel):
     slug: str
     name: str
     base: str
-    engine: Literal["vllm"]
+    engine: Literal["vllm", "llama.cpp"]
     format: str
     quant: str
     bpw: float | None = None

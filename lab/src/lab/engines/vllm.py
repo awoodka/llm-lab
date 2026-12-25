@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 
 from lab import catalog, paths
-from lab.catalog import Adapter, ConfigSpec, ModelSpec, ServeParams, VllmParams
+from lab.catalog import Adapter, ConfigSpec, ModelSpec, ScriptParams, ServeParams, VllmParams
 from lab.engines.base import SHARED_SAMPLING_FIELDS, Warmup
 from lab.schema import EngineBuild
 
@@ -102,7 +102,8 @@ class VllmDialect:
 
     sampling_fields = SHARED_SAMPLING_FIELDS | VLLM_SAMPLING_FIELDS
 
-    def __init__(self, served_model: str, weights_dir: Path, params: VllmParams | ServeParams, build: EngineBuild | None = None):
+    def __init__(self, served_model: str, weights_dir: Path, params: VllmParams | ServeParams | ScriptParams,
+                 build: EngineBuild | None = None):
         self.served_model = served_model
         self.weights_dir = weights_dir
         self.params = params
@@ -125,6 +126,10 @@ class VllmDialect:
         r = client.post(f"{upstream}/tokenize", json=payload)
         r.raise_for_status()
         return int(r.json()["count"])
+
+    def count_reasoning(self, client: httpx.Client, upstream: str, text: str) -> int | None:
+        """None: usage.completion_tokens_details carries it."""
+        return None
 
     def cache_scope(self, scope: str) -> dict[str, Any]:
         """One salt per task attempt: vLLM's prefix cache is global, so without this a task could be

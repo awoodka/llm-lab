@@ -1,0 +1,21 @@
+slug: 256k-dflash
+name: 256k ctx, DFlash speculative decoding
+notes: glimmer-turbo's own defaults, with 262,144 tokens of context, a q8_0 KV cache and one request slot. The prompt
+  cache in host memory is off, so the server keeps only the conversation it is in. Thinking is at xhigh, this model's
+  own default. Sampling is Meta's published set, so llama.cpp's default min-p of 0.05 is turned off.
+params:
+  repo: NevermindNilas/glimmer-turbo
+  commit: d5837e4df34aa265ec292a3c0cb5f7c82d5e4c98
+  checkout: glimmer-turbo-d5837e4
+  script: run.sh
+  stamp: llama.cpp/.glimmer-turbo
+  weights_env: MODELS
+  ctx_env: CTX
+  ctx: 262144
+  env: {}
+  extra_args:
+  - --cache-ram
+  - '0'
+  - --min-p
+  - '0'
+eval_overrides: {}

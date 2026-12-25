@@ -4,7 +4,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from lab.catalog import ConfigSpec, ModelSpec
+from lab.catalog import ConfigSpec, ModelSpec, ScriptParams
 from lab.schema import EngineBuild
 
 
@@ -40,6 +40,11 @@ class ServerDialect(Protocol):
 
     def count_prompt(self, client: httpx.Client, upstream: str, body: dict[str, Any]) -> int:
         """Count the prompt the way this server will build it, including tools and template kwargs."""
+        ...
+
+    def count_reasoning(self, client: httpx.Client, upstream: str, text: str) -> int | None:
+        """Tokens in an answer's `reasoning_content`, for a server whose usage leaves them out. None when its usage
+        already carries the count, or when it couldn't be counted."""
         ...
 
     def cache_scope(self, scope: str) -> dict[str, Any]:
@@ -91,8 +96,12 @@ class Engine(Protocol):
 
 
 def get_engine(name: str, cfg: ConfigSpec | None = None) -> Engine:
-    """The engine a model runs on. For vLLM, pass the config: it launches from the checkout its pinned
-    commit resolves to (lab.engines.vllm.checkout_for)."""
+    """The engine a model runs on. Pass the config: it says which checkout to launch from (for the Qwen3.8 stack,
+    the one its pinned commit resolves to, lab.engines.vllm.checkout_for)."""
+    if cfg is not None and isinstance(cfg.params, ScriptParams):
+        from lab.engines.script import SCRIPT_ENGINES
+
+        return SCRIPT_ENGINES[name](cfg.params)
     if name == "vllm":
         from lab.engines.vllm import Vllm, checkout_for
 

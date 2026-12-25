@@ -1,0 +1,25 @@
+slug: 96k-mtp
+name: 96k ctx, MTP speculative decoding, xhigh
+notes: HyperQwen's MODE=agent, made for one coding agent. One request at a time, 98,304 tokens of context, prefix
+  caching, and drafts from the model's own multi-token-prediction layer. LOW_RAM=1 reads the n-gram table from disk.
+  Thinking is set to xhigh, because this model's own default is high. KVM is 1.85 GB of KV cache instead of the mode's
+  2.2, because with 2.2 a second prompt after a long one ran out of GPU memory by 40 MB.
+params:
+  repo: syv-ai/HyperQwen
+  commit: 5db33c8ecd7c6ff2efb3dda5b63a89371582ce49
+  checkout: hyperqwen-5db33c8
+  script: qwen4/serve.sh
+  stamp: venv-qwen4/lib/python3.12/site-packages/vllm/.hyperqwen-qwen4
+  weights_env: MODEL
+  ctx_env: MML
+  ctx: 98304
+  env:
+    MODE: agent
+    LOW_RAM: '1'
+    KVM: '1850000000'
+    VENV: venv-qwen4
+  extra_args:
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"xhigh"}'
+  - --enable-prompt-tokens-details
+eval_overrides: {}

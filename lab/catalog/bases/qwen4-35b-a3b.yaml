@@ -1,0 +1,7 @@
+slug: qwen4-35b-a3b
+name: Qwen4 35B A3B
+family: qwen4
+params_b: 35
+active_params_b: 3
+arch: moe
+hf_repo: Qwen/Qwen4-35B-A3B

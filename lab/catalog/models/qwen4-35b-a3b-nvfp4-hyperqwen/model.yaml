@@ -1,0 +1,13 @@
+slug: qwen4-35b-a3b-nvfp4-hyperqwen
+name: Qwen4 35B A3B NVFP4 HyperQwen
+base: qwen4-35b-a3b
+engine: vllm
+format: safetensors
+quant: NVFP4
+source:
+  repo: syvai/Qwen4-35B-A3B-HyperQwen
+  revision: e47f8a1d68745189fb6e724be4e21a5b5afb5292
+  path: ~/models/hyperqwen/Qwen4-35B-A3B-HyperQwen
+notes: Qwen's Qwen4 35B A3B in the form syv-ai's HyperQwen serves on one 24 GB card. The experts are RadixArk's
+  NVFP4 release, the dense layers int8, and the linear-attention projections int4. The 20 GB n-gram table is part
+  of the model and stays off the GPU. It loads only in HyperQwen's patched vLLM.
