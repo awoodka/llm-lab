@@ -19,12 +19,17 @@ disagreement is logged and counted rather than trusted — that check is what ke
 
 Each answer carries `x-lab-prompt-tokens` and `x-lab-allowance` headers, so a harness records the size
 that was actually enforced.
+
+A harness that hangs up stops the model: the upstream connection is closed with it, so an answer nobody
+waits for doesn't keep the GPU busy into the next task.
 """
 
+import asyncio
 import json
+import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,9 +40,14 @@ import httpx
 
 from lab.engines.base import ServerDialect
 from lab.evals.cap import Cap
+from lab.tbench.records import Usage
 
 #: Dropped because the proxy sets the answer's size itself.
 LENGTH_FIELDS = frozenset({"max_tokens", "max_completion_tokens", "n_predict", "min_tokens"})
+#: No read timeout: one answer at the full cap may take an hour on a slow config.
+UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=None, write=60.0, pool=60.0)
+#: llama-server's HTTP 500 for a finished reply it can't take apart. The server is fine, the model wrote it wrong.
+MALFORMED_REPLY = "The model produced output that does not match the expected"
 
 
 @dataclass
@@ -89,6 +99,49 @@ class ProxyStats:
         return total
 
 
+@dataclass
+class AgentTry:
+    """What one agent did through the proxy: the log entry of each request, in the order they ended."""
+
+    replies: Path
+    entries: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def server_lost(self) -> bool:
+        """The model's server refused or dropped a connection at least once."""
+        return any(e.get("server_lost") for e in self.entries)
+
+    @property
+    def ended_malformed(self) -> bool:
+        """The last request failed because the model's reply broke the model's own output format."""
+        return bool(self.entries) and self.entries[-1].get("malformed_reply", False)
+
+    @property
+    def usage(self) -> Usage:
+        """Tokens and seconds cover the requests the model answered. An abandoned one has no counts to add."""
+        answered = [e for e in self.entries if "server_prompt_tokens" in e]
+
+        def total(key: str) -> int | None:
+            counts = [e[key] for e in answered]
+            return None if None in counts else sum(counts)
+
+        return Usage(
+            requests=len(self.entries),
+            prompt_tokens=sum(e["prompt_tokens"] for e in answered),
+            completion_tokens=sum(e["completion_tokens"] for e in answered),
+            cached_tokens=total("cached_tokens"),
+            reasoning_tokens=total("reasoning_tokens"),
+            request_s=round(sum(e["seconds"] for e in answered), 3),
+            cap_hits=sum(e["finish_reason"] == "length" for e in answered),
+            errors=sum("error" in e for e in self.entries),
+            cancelled=sum("cancelled" in e for e in self.entries),
+        )
+
+
+class ClientGone(Exception):
+    """The harness hung up before its answer was ready."""
+
+
 class AllowanceProxy:
     """Serves `/v1/chat/completions` in front of `upstream`, sizing every answer.
 
@@ -104,12 +157,12 @@ class AllowanceProxy:
         self._epochs: dict[str, int] = {}
         self.stats = ProxyStats()
         self.current_task = "unknown"
+        self._agent_tries: dict[str, AgentTry] = {}
         #: Answers whose server-reported prompt size differed from the proxy's count.
         self.count_mismatches = 0
         self._lock = threading.Lock()
         self._log = open(log_path, "a", buffering=1) if log_path else None  # noqa: SIM115 - closed in stop()
-        # No read timeout: one answer at the full cap may take an hour on a slow config.
-        self._client = httpx.Client(timeout=httpx.Timeout(connect=10.0, read=None, write=60.0, pool=60.0))
+        self._client = httpx.Client(timeout=UPSTREAM_TIMEOUT)
         self._server = ThreadingHTTPServer((host, port), _make_handler(self))
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, name="allowance-proxy", daemon=True)
@@ -152,6 +205,22 @@ class AllowanceProxy:
         finally:
             self.current_task = previous
 
+    @contextmanager
+    def agent_try(self, name: str, replies: Path) -> Iterator[AgentTry]:
+        """`task`, for one try of an agent. Every reply is kept in full in `replies`, which is private: it can
+        hold benchmark solutions. A prompt that leaves no room gets the error agents shorten their history on,
+        where a benchmark question gets an unfinished answer. `chat_template_kwargs` is dropped, because it can
+        change how hard the model thinks."""
+        self._agent_tries[name] = AgentTry(replies)
+        try:
+            with self.task(name):
+                yield self._agent_tries[name]
+        finally:
+            del self._agent_tries[name]
+
+    def serves_agent(self, task: str) -> bool:
+        return task in self._agent_tries
+
     # -- request handling ------------------------------------------------------
     def prompt_tokens(self, body: dict[str, Any]) -> int:
         """Count the prompt the way this engine's server will build it."""
@@ -176,7 +245,7 @@ class AllowanceProxy:
             out["stream_options"] = {**(out.get("stream_options") or {}), "include_usage": True}
         return out
 
-    def record(self, task: str, entry: dict[str, Any]) -> None:
+    def record(self, task: str, entry: dict[str, Any], reply: Any = None) -> None:
         with self._lock:
             reported = entry.get("server_prompt_tokens")
             if reported is not None and reported != entry.get("prompt_tokens"):
@@ -193,6 +262,10 @@ class AllowanceProxy:
             )
             if self._log:
                 self._log.write(json.dumps(entry) + "\n")
+            if (agent := self._agent_tries.get(task)) is not None:
+                agent.entries.append(entry)
+                with open(agent.replies, "a") as f:
+                    f.write(json.dumps({**entry, "reply": reply}) + "\n")
 
 
 def _no_allowance_response(model: str, prompt_tokens: int) -> dict[str, Any]:
@@ -205,6 +278,43 @@ def _no_allowance_response(model: str, prompt_tokens: int) -> dict[str, Any]:
         "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
         "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 0, "total_tokens": prompt_tokens},
     }
+
+
+def _no_room_error(ctx: int, prompt_tokens: int) -> dict[str, Any]:
+    """OpenAI's own wording and code. litellm reads the message to raise its context-window error."""
+    return {"error": {
+        "message": f"This model's maximum context length is {ctx} tokens. However, your messages resulted in "
+                   f"{prompt_tokens} tokens. Please reduce the length of the messages.",
+        "type": "invalid_request_error", "param": "messages", "code": "context_length_exceeded",
+    }}
+
+
+async def _unless_hung_up[T](client: socket.socket, work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s result, or ClientGone once `client` hangs up. Cancelling the work closes its upstream
+    connection, and that is what makes the model's server stop generating."""
+    loop = asyncio.get_running_loop()
+    task = loop.create_task(work)
+    gone = False
+
+    def readable() -> None:
+        nonlocal gone
+        loop.remove_reader(client)
+        try:
+            gone = client.recv(1, socket.MSG_PEEK) == b""
+        except ConnectionError:
+            gone = True
+        if gone:
+            task.cancel()
+
+    loop.add_reader(client, readable)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if gone:
+            raise ClientGone from None
+        raise
+    finally:
+        loop.remove_reader(client)
 
 
 def _usage_from_stream(chunks: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
@@ -268,72 +378,89 @@ def _make_handler(proxy: AllowanceProxy) -> type[BaseHTTPRequestHandler]:
             except json.JSONDecodeError as e:
                 self._error(400, f"invalid JSON: {e}")
                 return
+            if proxy.serves_agent(task):
+                body.pop("chat_template_kwargs", None)
+            entry: dict[str, Any] = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": task}
+
+            def upstream_failed(what: str, e: httpx.HTTPError) -> None:
+                entry.update(error=f"{what}: {e}", server_lost=isinstance(e, httpx.TransportError),
+                             seconds=round(time.monotonic() - started, 3))
+                proxy.record(task, entry)
+                self._error(502, f"{what}: {e}")
+
             try:
                 prompt_tokens = proxy.prompt_tokens(body)
             except httpx.HTTPError as e:
-                proxy.record(task, {"task": task, "error": f"token count failed: {e}", "seconds": time.monotonic() - started})
-                self._error(502, f"could not count the prompt: {e}")
+                upstream_failed("token count failed", e)
                 return
 
             allowance = proxy.cap.for_prompt(prompt_tokens)
             sized_headers = {"x-lab-prompt-tokens": str(prompt_tokens), "x-lab-allowance": str(allowance)}
-            entry = {
-                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "task": task,
-                "prompt_tokens": prompt_tokens,
-                "allowance": allowance,
-            }
+            entry.update(prompt_tokens=prompt_tokens, allowance=allowance)
             if allowance <= 0:
                 entry.update(completion_tokens=0, finish_reason="length", seconds=time.monotonic() - started, no_allowance=True)
                 proxy.record(task, entry)
-                self._send(200, _no_allowance_response(body.get("model", "lab"), prompt_tokens), headers=sized_headers)
+                if proxy.serves_agent(task):
+                    self._send(400, _no_room_error(proxy.cap.ctx, prompt_tokens), headers=sized_headers)
+                else:
+                    self._send(200, _no_allowance_response(body.get("model", "lab"), prompt_tokens), headers=sized_headers)
                 return
 
             scope = proxy.scope(task)
             sized_headers["x-lab-cache-scope"] = scope
             sized = proxy.sized_body(body, allowance, scope)
+            answer = self._stream if sized.get("stream") else self._complete
             try:
-                if sized.get("stream"):
-                    self._stream(sized, entry, task, started, sized_headers)
-                else:
-                    self._complete(sized, entry, task, started, sized_headers)
-            except httpx.HTTPError as e:
-                entry.update(error=str(e), seconds=time.monotonic() - started)
+                asyncio.run(_unless_hung_up(self.connection, answer(sized, entry, task, started, sized_headers)))
+            except ClientGone:
+                entry.update(cancelled=True, seconds=round(time.monotonic() - started, 3))
                 proxy.record(task, entry)
-                self._error(502, f"upstream failed: {e}")
+                self.close_connection = True
+            except httpx.HTTPError as e:
+                upstream_failed("upstream failed", e)
 
         # -- the two shapes of an answer ---------------------------------------
-        def _complete(self, sized: dict[str, Any], entry: dict[str, Any], task: str, started: float, headers: dict[str, str]) -> None:
-            r = proxy._client.post(f"{proxy.upstream}/v1/chat/completions", json=sized)
+        async def _complete(self, sized: dict[str, Any], entry: dict[str, Any], task: str, started: float, headers: dict[str, str]) -> None:
+            async with httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT) as client:
+                r = await client.post(f"{proxy.upstream}/v1/chat/completions", json=sized)
             entry["seconds"] = round(time.monotonic() - started, 3)
             if r.status_code >= 400:
                 entry.update(error=f"upstream {r.status_code}", status=r.status_code)
-                proxy.record(task, entry)
+                if MALFORMED_REPLY in r.text:
+                    entry["malformed_reply"] = True
+                proxy.record(task, entry, r.text)
                 self._send(r.status_code, r.content, r.headers.get("content-type", "application/json"))
                 return
             data = r.json()
             usage = data.get("usage") or {}
             timings = data.get("timings") or {}
+            choice = (data.get("choices") or [{}])[0]
+            reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+            if reasoning is None:
+                message = choice.get("message") or {}
+                text = message.get("reasoning_content") or message.get("reasoning") or ""
+                reasoning = proxy.dialect.count_reasoning(proxy._client, proxy.upstream, text)
             entry.update(
                 server_prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens", 0),
-                reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-                finish_reason=(data.get("choices") or [{}])[0].get("finish_reason"),
+                reasoning_tokens=reasoning,
+                finish_reason=choice.get("finish_reason"),
                 cached_tokens=(usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
                 predicted_per_second=timings.get("predicted_per_second"),
                 prompt_per_second=timings.get("prompt_per_second"),
             )
-            proxy.record(task, entry)
+            proxy.record(task, entry, data)
             self._send(200, data, headers=headers)
 
-        def _stream(self, sized: dict[str, Any], entry: dict[str, Any], task: str, started: float, headers: dict[str, str]) -> None:
+        async def _stream(self, sized: dict[str, Any], entry: dict[str, Any], task: str, started: float, headers: dict[str, str]) -> None:
             """Relay the SSE bytes untouched, reading usage out of the final chunks as they pass."""
             chunks: list[dict[str, Any]] = []
-            with proxy._client.stream("POST", f"{proxy.upstream}/v1/chat/completions", json=sized) as r:
+            async with (httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT) as client,
+                        client.stream("POST", f"{proxy.upstream}/v1/chat/completions", json=sized) as r):
                 if r.status_code >= 400:
-                    r.read()
+                    await r.aread()
                     entry.update(error=f"upstream {r.status_code}", status=r.status_code, seconds=round(time.monotonic() - started, 3))
-                    proxy.record(task, entry)
+                    proxy.record(task, entry, r.text)
                     self._send(r.status_code, r.content, r.headers.get("content-type", "application/json"))
                     return
                 self.send_response(200)
@@ -344,10 +471,13 @@ def _make_handler(proxy: AllowanceProxy) -> type[BaseHTTPRequestHandler]:
                     self.send_header(k, v)
                 self.end_headers()
                 self.close_connection = True
-                for line in r.iter_lines():
+                async for line in r.aiter_lines():
                     payload = f"{line}\n\n".encode() if line else b"\n"
-                    self.wfile.write(payload)
-                    self.wfile.flush()
+                    try:
+                        self.wfile.write(payload)
+                        self.wfile.flush()
+                    except ConnectionError as e:
+                        raise ClientGone from e
                     if line.startswith("data: ") and not line.endswith("[DONE]"):
                         try:
                             chunks.append(json.loads(line[6:]))
@@ -363,6 +493,6 @@ def _make_handler(proxy: AllowanceProxy) -> type[BaseHTTPRequestHandler]:
                 seconds=round(time.monotonic() - started, 3),
                 stream=True,
             )
-            proxy.record(task, entry)
+            proxy.record(task, entry, chunks)
 
     return Handler

@@ -5,7 +5,10 @@ what reached the model: the config's own sampling, and an answer sized by the ca
 """
 
 import json
+import select
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -33,7 +36,16 @@ class FakeServer:
     def __init__(self):
         self.seen: list[dict] = []
         self.fail_with: int | None = None
+        self.fail_message = "upstream said no"
         self.misreport = 0
+        #: Work on every completion until the caller hangs up, and note when it did.
+        self.endless = False
+        self.hung_up_at: list[float] = []
+        #: Drop the connection instead of answering, as a server that dies does.
+        self.drops = False
+        self.reports_reasoning = True
+        #: Still running, with a dead engine behind it.
+        self.sick = False
         self.salts_seen: set[str] = set()
         proxy_self = self
 
@@ -62,7 +74,7 @@ class FakeServer:
 
             def do_GET(self):  # noqa: N802
                 if self.path == "/health":
-                    self.send_response(200)
+                    self.send_response(503 if proxy_self.sick else 200)
                     self.send_header("content-length", "0")
                     self.end_headers()
                     return
@@ -81,7 +93,16 @@ class FakeServer:
                 proxy_self.seen.append(body)
                 prompt = len(tokens(render(body))) + proxy_self.misreport
                 if proxy_self.fail_with:
-                    return self._json(proxy_self.fail_with, {"error": "upstream said no"})
+                    return self._json(proxy_self.fail_with, {"error": proxy_self.fail_message})
+                if proxy_self.drops:
+                    self.close_connection = True
+                    return
+                if proxy_self.endless:
+                    select.select([self.connection], [], [], 20)
+                    if self.connection.recv(1, socket.MSG_PEEK) == b"":
+                        proxy_self.hung_up_at.append(time.monotonic())
+                    self.close_connection = True
+                    return
                 asked = body["max_tokens"]
                 # Long allowances finish; short ones run out, which is what a length stop means.
                 completion, finish = (12, "stop") if asked > 100 else (asked, "length")
@@ -98,6 +119,8 @@ class FakeServer:
                     "usage": {"prompt_tokens": prompt, "completion_tokens": completion, "prompt_tokens_details": {"cached_tokens": cached},
                               "completion_tokens_details": {"reasoning_tokens": 7}},
                 }
+                if not proxy_self.reports_reasoning:
+                    del answer["usage"]["completion_tokens_details"]
                 return self._json(200, answer)
 
             def _stream(self, prompt, completion, finish):
@@ -116,7 +139,7 @@ class FakeServer:
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True
-        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        threading.Thread(target=self.http.serve_forever, args=(0.01,), daemon=True).start()
 
     @property
     def url(self) -> str:
@@ -319,3 +342,90 @@ def test_a_retry_after_an_infrastructure_failure_starts_cold(proxy, upstream):
     chat(proxy, words=100, task="other:1")
     assert upstream.seen[-1]["cache_salt"] != upstream.seen[0]["cache_salt"]
     assert proxy.stats.for_task("other:1").requests == 1, "the retry starts the task's accounting over"
+
+
+def _log(path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_harness_that_hangs_up_stops_the_model(proxy, upstream, tmp_path, stream):
+    upstream.endless = True
+    with pytest.raises(httpx.ReadTimeout):
+        httpx.post(f"{proxy.base_url}/chat/completions", timeout=1, headers={"x-lab-task": "demo:1"},
+                   json={"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": stream})
+    gave_up = time.monotonic()
+    while not (upstream.hung_up_at and (tmp_path / "requests.jsonl").read_text()) and time.monotonic() < gave_up + 5:
+        time.sleep(0.05)
+    assert upstream.hung_up_at and upstream.hung_up_at[0] - gave_up < 1, "the model's server saw the connection close"
+    (line,) = _log(tmp_path / "requests.jsonl")
+    assert line["cancelled"] and line["seconds"] == pytest.approx(1, abs=0.5) and "error" not in line
+
+    upstream.endless = False
+    assert chat(proxy, words=5).status_code == 200
+
+
+def test_an_agent_with_no_room_left_gets_the_error_that_makes_it_shorten_its_history(proxy, upstream, tmp_path):
+    with proxy.agent_try("tb21-a", tmp_path / "replies.jsonl") as agent:
+        r = chat(proxy, words=65536)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "context_length_exceeded"
+    assert "maximum context length is 65536 tokens" in r.json()["error"]["message"], "litellm reads the words, not the code"
+    assert upstream.seen == [], "nothing was sent to the model"
+    assert (agent.usage.requests, agent.usage.errors, agent.usage.cap_hits) == (1, 0, 0)
+    assert chat(proxy, words=65536).status_code == 200, "a benchmark question still gets its unfinished answer"
+
+
+def test_an_agents_try_adds_up_and_keeps_every_reply(proxy, upstream, tmp_path):
+    chat(proxy, words=1, task="demo:1")
+    with proxy.agent_try("tb21-a", tmp_path / "a.jsonl") as a:
+        chat(proxy, words=100)
+        chat(proxy, words=200)
+        upstream.fail_with = 500
+        chat(proxy, words=300)
+    upstream.fail_with = None
+    with proxy.agent_try("tb21-b", tmp_path / "b.jsonl") as b:
+        chat(proxy, words=5)
+
+    u = a.usage
+    assert (u.requests, u.prompt_tokens, u.completion_tokens, u.cached_tokens, u.reasoning_tokens) == (3, 300, 24, 3, 14)
+    assert (u.errors, u.cancelled, u.cap_hits) == (1, 0, 0) and u.request_s > 0
+    assert not a.server_lost, "a server that answers 500 is still there"
+    assert b.usage.requests == 1 and b.usage.cached_tokens == 0, "a new try starts cold"
+
+    replies = [line["reply"] for line in _log(tmp_path / "a.jsonl")]
+    assert [r["choices"][0]["message"]["content"] for r in replies[:2]] == ["\\boxed{12}"] * 2
+    assert "upstream said no" in replies[2]
+    assert "reply" not in _log(tmp_path / "requests.jsonl")[1], "the shared log holds sizes, never text"
+
+
+def test_a_dropped_connection_means_the_server_was_lost(proxy, upstream, tmp_path):
+    upstream.drops = True
+    with proxy.agent_try("tb21-a", tmp_path / "replies.jsonl") as agent:
+        assert chat(proxy, words=5).status_code == 502
+    assert agent.server_lost and agent.usage.errors == 1
+
+
+def test_a_missing_count_is_unknown_rather_than_zero(proxy, upstream, tmp_path):
+    with proxy.agent_try("tb21-a", tmp_path / "replies.jsonl") as agent:
+        chat(proxy, words=5)
+        upstream.reports_reasoning = False  # and this dialect has no way to count it either
+        chat(proxy, words=5)
+    assert agent.usage.reasoning_tokens is None and agent.usage.cached_tokens == 3
+
+
+def test_thinking_is_counted_by_the_dialect_only_when_the_server_does_not_report_it(proxy, upstream, tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(proxy.dialect, "count_reasoning", lambda client, upstream, text: asked.append(text) or 5, raising=False)
+    with proxy.agent_try("tb21-a", tmp_path / "replies.jsonl") as agent:
+        chat(proxy, words=5)
+        assert asked == []
+        upstream.reports_reasoning = False
+        chat(proxy, words=5)
+    assert asked == ["maybe \\boxed{70}"] and agent.usage.reasoning_tokens == 7 + 5
+
+
+def test_an_agent_cannot_change_how_hard_the_model_thinks(proxy, upstream, tmp_path):
+    with proxy.agent_try("tb21-a", tmp_path / "replies.jsonl"):
+        chat(proxy, words=5, chat_template_kwargs={"reasoning_effort": "low"})
+    assert "chat_template_kwargs" not in upstream.seen[-1]

@@ -25,3 +25,7 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.1.1",
 ]
+
+[tool.pytest.ini_options]
+markers = ["docker: real Harbor trials in real containers, minutes long. Needs the docker group."]
+addopts = "-m 'not docker'"
