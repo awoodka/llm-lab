@@ -1,0 +1,37 @@
+# The Terminal-Bench queue: `lab tbench run`, from its own fixed copy, for days. scripts/install-tbench.sh installs it.
+# A system unit, so it starts at boot and goes on after a crash. An ended queue exits 0 at once.
+[Unit]
+Description=lab: Terminal-Bench queue
+Wants=user@1000.service docker.service network-online.target
+After=user@1000.service docker.service network-online.target
+# Five deaths in an hour are not bad luck: stop trying, and put chat back.
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+OnFailure=lab-tbench-failed.service
+
+[Service]
+User=alex
+# Chat is a user unit, and `systemctl --user` finds it through this.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStart=/home/alex/tbench/lab-run/lab/.venv/bin/lab tbench run
+
+Restart=on-failure
+RestartSec=30
+# Without this, systemd 254 and later run OnFailure= at every restart, and chat would start in between.
+RestartMode=direct
+# 143: stopped by a signal. `systemctl stop` ends it there; anyone else's signal does not. 75: another queue has the lock.
+SuccessExitStatus=143 75
+RestartForceExitStatus=143
+# The queue reports before each task and each wait. The longest silence it can have is one task, under 3 hours.
+WatchdogSec=4h
+# A model server that runs out of memory is the queue's to restart, not a reason to stop the queue.
+OOMPolicy=continue
+
+# SIGTERM goes to the queue alone, which stops Harbor and the model server, then removes the task's containers. Whatever
+# is left when the queue has exited or died gets SIGKILL. Containers are Docker's, so those a dead queue left are
+# removed by its next start. The time is for a Docker that hangs. It takes seconds otherwise.
+KillMode=mixed
+TimeoutStopSec=8min
+
+[Install]
+WantedBy=multi-user.target

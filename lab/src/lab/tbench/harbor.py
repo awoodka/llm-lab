@@ -34,6 +34,8 @@ PROJECT = "com.docker.compose.project"
 
 VERIFIER_MULTIPLIER = 3  # CheckedVerifier grades up to three times inside one trial
 BUILD_S, AGENT_SETUP_S, MARGIN_S = 600, 360, 300
+#: How long a healthy server may take over one token before it counts as hung.
+ANSWER_TIMEOUT_S = 60.0
 
 #: The child gets these and nothing else of ours: the environment can hold tokens and proxy settings.
 KEPT_ENV = ("HOME", "PATH", "LANG", "TMPDIR")
@@ -114,7 +116,7 @@ def run_try(spec: TaskSpec, *, trial: str, run_dir: Path, proxy: AllowanceProxy,
             "--agent-kwarg", "record_terminal_session=false",
         ])
     joules = energy_j() - joules
-    server_lost = agent.server_lost or not server_alive() or not _answers(proxy.upstream, model_name)
+    server_lost = agent.server_lost or not server_alive() or not answers(proxy.upstream, model_name)
     return _judge(spec, ran, agent, server_lost=server_lost, gpu_j=round(joules, 1))
 
 
@@ -123,15 +125,15 @@ def run_oracle(spec: TaskSpec, *, trial: str, run_dir: Path) -> bool:
     return _reward(_run_harbor(spec, _new_trial_dir(run_dir, trial), ["-a", "oracle"]).result) == 1
 
 
-def _answers(upstream: str, model_name: str) -> bool:
+def answers(upstream: str, model_name: str) -> bool:
     """A process that runs isn't proof: vLLM outlives its dead engine for a while, and a server that hangs looks
     like a slow model. So it must be healthy and say something to a one-token request within a minute. An error
     will do, because llama-server calls a reply cut that short malformed."""
     body = {"model": model_name, "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 1}
     try:
-        if not httpx.get(f"{upstream}/health", timeout=60).is_success:
+        if not httpx.get(f"{upstream}/health", timeout=ANSWER_TIMEOUT_S).is_success:
             return False
-        httpx.post(f"{upstream}/v1/chat/completions", json=body, timeout=60)
+        httpx.post(f"{upstream}/v1/chat/completions", json=body, timeout=ANSWER_TIMEOUT_S)
         return True
     except httpx.HTTPError:
         return False

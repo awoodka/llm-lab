@@ -12,7 +12,7 @@ import typer
 import yaml
 
 from lab import catalog, paths, store
-from lab.catalog import ConfigSpec, ModelSpec, VllmParams
+from lab.catalog import ConfigSpec, ModelSpec, ScriptParams, VllmParams
 from lab.engines.base import get_engine
 from lab.gpu import hosted
 from lab.gpu.lock import gpu_lock, is_locked, read_holder
@@ -24,11 +24,13 @@ config_app = typer.Typer(no_args_is_help=True, help="Manage settings configs for
 runs_app = typer.Typer(no_args_is_help=True, help="Inspect local runs")
 hosted_app = typer.Typer(no_args_is_help=True, help="Control the always-on hosted model")
 gpu_app = typer.Typer(no_args_is_help=True, help="Run commands with the GPU to themselves")
+tbench_app = typer.Typer(no_args_is_help=True, help="Run Terminal-Bench on several models, unattended")
 app.add_typer(model_app, name="model")
 app.add_typer(config_app, name="config")
 app.add_typer(runs_app, name="runs")
 app.add_typer(hosted_app, name="hosted")
 app.add_typer(gpu_app, name="gpu")
+app.add_typer(tbench_app, name="tbench")
 
 HOSTED_PORT = 8080
 SERVE_PORT = 8081
@@ -52,8 +54,9 @@ def _check_power() -> None:
 
 
 @app.callback()
-def _startup() -> None:
-    hosted.recover_paused_hosted()
+def _startup(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand != "tbench":  # looking at the queue must never try the GPU lock it is about to take
+        hosted.recover_paused_hosted()
 
 
 def _refuse_in_lab_mode() -> None:
@@ -175,7 +178,13 @@ def doctor() -> None:
 def _doctor_vllm(line, models: list[ModelSpec]) -> None:
     from lab.engines.vllm import Vllm, checkout_for
 
-    configs = [(m, c) for m in models for c in catalog.list_configs(m.slug)]
+    configs = []
+    for m in models:
+        for c in catalog.list_configs(m.slug):
+            if isinstance(c.params, ScriptParams):
+                _doctor_script(line, m, c)
+            else:
+                configs.append((m, c))
     pins = sorted({c.params.launcher_commit for _, c in configs})
     # Each pinned commit runs from its own checkout (checkout_for): the hosted stack's, and any per-commit one.
     for pin in pins or [""]:
@@ -208,6 +217,16 @@ def _doctor_vllm(line, models: list[ModelSpec]) -> None:
     memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
     events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
     line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
+
+
+def _doctor_script(line, model: ModelSpec, cfg: ConfigSpec) -> None:
+    engine = get_engine(model.engine, cfg)
+    try:
+        engine.check_checkout()
+        b = engine.build_info()
+        line(bool(b.version), model.engine, f"{model.slug}/{cfg.slug}: {cfg.params.checkout}, {model.engine} {b.version}")
+    except Exception as e:  # noqa: BLE001
+        line(False, model.engine, f"{model.slug}/{cfg.slug}: {e}")
 
 
 # -- models ------------------------------------------------------------------
@@ -371,6 +390,92 @@ def eval_pin(benchmark: str, force: bool = typer.Option(False, help="Rewrite a p
         _fail(f"{subset_file(benchmark)} already exists; pass --force to rewrite it (results before and after stop being comparable)")
     subset = get_driver(benchmark).subset()
     typer.echo(f"wrote {write_pin(benchmark, subset)} — {len(subset.tasks)} tasks, {subset.id}")
+
+
+# -- tbench ------------------------------------------------------------------
+QUEUE_BUSY = 75  # EX_TEMPFAIL; the unit takes it for a clean end, since the queue that holds the lock does the work
+
+
+@tbench_app.command("plan")
+def tbench_plan(
+    name: str,
+    refs: list[str],
+    rounds: int = typer.Option(2, min=1),
+    tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
+    suite: str = typer.Option("terminal-bench-2.1", help="The task list in subsets/"),
+) -> None:
+    """Write a plan, which never changes, and make it the one that `run` and the service work on."""
+    from lab.tbench import state
+    from lab.tbench.records import Plan, Suite
+
+    for ref in refs:
+        catalog.load_config(ref)
+    locked = Suite.model_validate_json((paths.SUBSETS / f"{suite}.json").read_text())
+    if tasks:
+        wanted = set(tasks.split(","))
+        if unknown := wanted - {t.id for t in locked.tasks}:
+            _fail(f"not in {suite}: {', '.join(sorted(unknown))}")
+        locked = locked.model_copy(update={"tasks": tuple(t for t in locked.tasks if t.id in wanted)})
+    if len(set(refs)) < len(refs):
+        _fail("a model is named twice")
+    try:
+        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=locked))
+    except state.StateError as e:
+        _fail(str(e))
+    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(locked.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
+
+
+@tbench_app.command("run")
+def tbench_run(
+    reopen: bool = typer.Option(False, help="Go on with a queue that has ended, for example because it gave up"),
+) -> None:
+    """Work through the current plan until it is done, then bring chat back. Safe to stop, kill and start again at any point.
+
+    The current plan is the last one `plan` wrote or was given again. The service runs the same one.
+    """
+    from lab.tbench import state
+    from lab.tbench.queue import run_queue
+
+    try:
+        code = run_queue(reopen=reopen)
+    except state.QueueRunning as e:
+        typer.secho(str(e), fg="red", err=True)
+        code = QUEUE_BUSY
+    except state.StateError as e:
+        _fail(str(e))
+    raise typer.Exit(code)
+
+
+def _read_queue(name: str | None):
+    from lab.tbench import state
+
+    try:
+        home = state.plan_dir(name)
+    except state.StateError as e:
+        _fail(str(e))
+    if home is None:
+        _fail("nothing is planned (`lab tbench plan`)")
+    return state.load_plan(home.name), state.read_events(home)
+
+
+@tbench_app.command("status")
+def tbench_status(name: str | None = typer.Argument(None)) -> None:
+    """Where the queue stands. Reads files only, so it is safe at any time."""
+    from lab.tbench import state
+    from lab.tbench.report import status_text
+
+    plan, events = _read_queue(name)
+    typer.echo(status_text(plan, events, state.running_pid(plan.name)))
+    if mode := hosted.lab_mode():
+        typer.echo(f"\nthe site says: Chat is off: {mode['reason']}")
+
+
+@tbench_app.command("report")
+def tbench_report(name: str | None = typer.Argument(None)) -> None:
+    """The ranking so far: tasks solved, timeouts and minutes per task."""
+    from lab.tbench.report import report_text
+
+    typer.echo(report_text(*_read_queue(name)))
 
 
 # -- runs --------------------------------------------------------------------

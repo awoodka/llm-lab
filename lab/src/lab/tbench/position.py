@@ -1,0 +1,136 @@
+"""Where a queue stands and what it does next, from the plan and the event log alone.
+
+Every rule that counts something is here: when an attempt is over, when a model gets a strike, what a strike does to
+the order. Nothing here reads a clock, a file or the GPU, so the same log always gives the same answer.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import NamedTuple
+
+from lab.tbench.records import BootFailed, Event, Graded, Plan, QueueEnded, Reopened, SetupFailed, TaskSpec, TryEnded, TryStarted
+
+#: Setup failures that exclude an attempt.
+SETUP_FAILURES = 3
+#: Tries of any kind, interrupted ones too, after which an attempt is excluded.
+TRIES = 5
+#: In a row, for one strike.
+BOOT_FAILURES = 2
+CRASHED_TASKS = 3
+#: The first sends a model to the back of the queue, the last drops it.
+STRIKES = 2
+
+
+class Step(NamedTuple):
+    round: int
+    ref: str
+
+
+class RunTask(NamedTuple):
+    step: Step
+    task: TaskSpec
+    try_n: int
+
+
+class Finished(NamedTuple):
+    """Every attempt is graded, excluded or dropped. The log does not say so yet."""
+
+
+@dataclass
+class Attempt:
+    """One model at one task in one round, over all its tries."""
+
+    tries: int = 0
+    setup_failures: int = 0
+    graded: Graded | None = None
+
+    @property
+    def excluded(self) -> bool:
+        return self.graded is None and (self.setup_failures >= SETUP_FAILURES or self.tries >= TRIES)
+
+    @property
+    def done(self) -> bool:
+        return self.graded is not None or self.excluded
+
+
+@dataclass
+class Health:
+    strikes: int = 0
+    boot_failures: int = 0
+    #: The different tasks in a row whose last try ended with the model's server dead.
+    crashed: list[str] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        return self.strikes >= STRIKES
+
+
+class Position:
+    def __init__(self, plan: Plan, events: Iterable[Event] = ()):
+        self.plan = plan
+        #: The steps still in the queue, finished ones included, in the order they run.
+        self.steps = [Step(n, ref) for n in range(1, plan.rounds + 1) for ref in plan.refs]
+        self.attempts = {(step, task.id): Attempt() for step in self.steps for task in plan.suite.tasks}
+        self.health = {ref: Health() for ref in plan.refs}
+        self.ended: QueueEnded | None = None
+        for event in events:
+            self.apply(event)
+
+    def apply(self, event: Event) -> None:
+        match event:
+            case Reopened():
+                self.ended = None
+            case QueueEnded():
+                self.ended = event
+            case BootFailed(ref=ref):
+                self.health[ref].boot_failures += 1
+                if self.health[ref].boot_failures == BOOT_FAILURES:
+                    self._strike(ref)
+            case TryStarted(ref=ref):
+                self.health[ref].boot_failures = 0
+                self.attempts[Step(event.round, ref), event.task].tries += 1
+            case TryEnded(ref=ref, outcome=Graded() as graded):
+                self.health[ref].crashed.clear()
+                self.attempts[Step(event.round, ref), event.task].graded = graded
+            case TryEnded(outcome=SetupFailed(cause="interrupted")):
+                pass  # counted when it started, like a try that a crash left without an end
+            case TryEnded(ref=ref, outcome=SetupFailed(cause=cause)):
+                self.attempts[Step(event.round, ref), event.task].setup_failures += 1
+                crashed = self.health[ref].crashed
+                if cause != "model_server":
+                    crashed.clear()
+                elif event.task not in crashed:
+                    crashed.append(event.task)
+                    if len(crashed) == CRASHED_TASKS:
+                        self._strike(ref)
+
+    def _strike(self, ref: str) -> None:
+        self.health[ref] = Health(strikes=self.health[ref].strikes + 1)
+        if self.health[ref].failed:
+            self.steps = [s for s in self.steps if s.ref != ref]
+        else:
+            self.steps.sort(key=lambda s: s.ref == ref)
+
+    @property
+    def next(self) -> RunTask | Finished | QueueEnded:
+        if self.ended:
+            return self.ended
+        for step in self.steps:
+            if left := [t for t in self.plan.suite.tasks if not self.attempts[step, t.id].done]:
+                # A task whose setup failed waits until the step's other tasks had their turn, so a bad hour can't use up
+                # all its tries, and a model that keeps crashing gets its strike before any task is excluded.
+                task = min(left, key=lambda t: self.attempts[step, t.id].setup_failures)
+                return RunTask(step, task, self.attempts[step, task.id].tries + 1)
+        return Finished()
+
+    @property
+    def failed(self) -> list[str]:
+        return [ref for ref in self.plan.refs if self.health[ref].failed]
+
+    def done_in(self, step: Step) -> int:
+        """How many of a step's tasks are over, one way or the other."""
+        return sum(self.attempts[step, task.id].done for task in self.plan.suite.tasks)
+
+    def number(self, step: Step) -> int:
+        """Which step this is out of `steps`, counting the ones that are over. A step sent to the back gets a later number."""
+        return 1 + sum(self.done_in(s) == len(self.plan.suite.tasks) for s in self.steps if s != step)
