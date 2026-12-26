@@ -1,11 +1,13 @@
 import json
+import signal
+import subprocess
 from contextlib import contextmanager
 
 import pytest
 from typer.testing import CliRunner
 
 from lab import catalog, cli, paths, publish
-from lab.catalog import ConfigSpec, ModelSpec, Source, VllmParams
+from lab.catalog import ConfigSpec, ModelSpec, ScriptParams, Source, VllmParams
 from lab.engines.vllm import Vllm
 from lab.gpu import hosted
 from lab.gpu.power import PowerLimitTooHigh
@@ -67,7 +69,9 @@ def test_promote_switches_the_hosted_model_and_tells_the_site(calls, monkeypatch
     assert "/models/new-w4a16" in paths.HOSTED_SH.read_text()
 
 
-def test_failed_promote_rolls_back_to_the_previous_model(calls, monkeypatch):
+@pytest.mark.parametrize("engine", ["vllm", "llama.cpp"])
+def test_failed_promote_rolls_back_to_the_previous_model(calls, monkeypatch, engine):
+    paths.HOSTED_JSON.write_text(json.dumps({"ref": OLD, "engine": engine, "config_hash": "old", "port": 8080}))
     _start_with(monkeypatch, calls, False, True)
     result = CliRunner().invoke(cli.app, ["promote", NEW])
     assert result.exit_code == 1
@@ -75,6 +79,29 @@ def test_failed_promote_rolls_back_to_the_previous_model(calls, monkeypatch):
     assert [c for c in calls if c[0] != "pause"] == ["stop", ("start", NEW, 1500), "stop", ("start", OLD, 1500)]
     assert ("pause", True, "starting", OLD) in calls
     assert _hosted_ref() == OLD and paths.HOSTED_SH.read_text() == "#!/bin/sh\nexec old\n"
+
+
+def test_a_promoted_start_script_becomes_the_server_so_systemd_signals_the_real_process(calls, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "glimmer"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "run.sh").write_text("echo $$; exec sleep 300\n")
+    (root / "stamp").touch()
+    git = ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "pin"], check=True)
+    commit = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    params = ScriptParams(repo="o/glimmer", commit=commit, checkout="glimmer", script="run.sh", stamp="stamp", weights_env="MODELS",
+                          ctx_env="CTX", ctx=1024)
+    catalog.save_model(ModelSpec(slug="glimmer", name="g", base="b", engine="llama.cpp", quant="Q4", source=Source(path="/models/g")))
+    catalog.save_config("glimmer", ConfigSpec(slug="c", name="c", params=params))
+    _start_with(monkeypatch, calls, True)
+    result = CliRunner().invoke(cli.app, ["promote", "glimmer/c"])
+    assert result.exit_code == 0, result.output
+    with subprocess.Popen([paths.HOSTED_SH], stdout=subprocess.PIPE, text=True) as unit:
+        server_pid = int(unit.stdout.readline())
+        unit.terminate()
+    assert server_pid == unit.pid and unit.returncode == -signal.SIGTERM
 
 
 def test_failed_re_promote_of_the_same_model_just_stops(calls, monkeypatch):

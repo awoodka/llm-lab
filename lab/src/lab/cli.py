@@ -625,12 +625,11 @@ def _install_unit() -> None:
     subprocess.run(["systemctl", "--user", "enable", hosted.UNIT], check=True, capture_output=True)
 
 
-def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
+def _rollback_promote(ref: str, previous: dict[Path, str], timeout_s: float) -> None:
     """`ref` never became healthy: end the unit's restart loop and bring back the model hosted before it."""
     hosted.stop_hosted()
     logs = f"journalctl --user -u {hosted.UNIT} -n 50"
-    prev = json.loads(previous.get(paths.HOSTED_JSON, "{}"))
-    prev_ref = prev.get("ref")
+    prev_ref = json.loads(previous.get(paths.HOSTED_JSON, "{}")).get("ref")
     if not prev_ref or prev_ref == ref:
         _fail(f"{ref} failed to become healthy and there is no previous model to roll back to; the hosted model is stopped. See: {logs}")
     for p, text in previous.items():
@@ -638,7 +637,7 @@ def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
     if paths.HOSTED_SH in previous:
         paths.HOSTED_SH.chmod(0o755)
     hosted.report_starting(prev_ref)
-    healthy = hosted.start_hosted(wait_health=True, timeout_s=get_engine(prev.get("engine", "vllm")).boot_timeout_s)
+    healthy = hosted.start_hosted(timeout_s=timeout_s)
     _fail(f"{ref} failed to become healthy (see: {logs}); rolled back to {prev_ref}, "
           f"which is {'healthy again' if healthy else 'NOT healthy either'}")
 
@@ -664,8 +663,8 @@ def promote(ref: str) -> None:
         hosted.wait_gpu_idle()
     typer.echo(f"starting {ref} on 127.0.0.1:{HOSTED_PORT} (allowing {engine.boot_timeout_s / 60:.0f} min to boot)…")
     hosted.report_starting(ref)
-    if not hosted.start_hosted(wait_health=True, timeout_s=engine.boot_timeout_s):
-        _rollback_promote(ref, previous)
+    if not hosted.start_hosted(timeout_s=engine.boot_timeout_s):
+        _rollback_promote(ref, previous, engine.boot_timeout_s)
     typer.echo("healthy")
     try:
         from lab.publish import put_hosted, put_pause
