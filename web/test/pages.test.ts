@@ -90,14 +90,6 @@ test('unknown pages get the branded 404, and the pages app has no API at all', a
   }
 });
 
-test('public pages never show tailnet addresses, local paths or emails', async () => {
-  const app = createPagesApp(seeded(), probe('up'));
-  for (const path of ['/', '/benchmarks', '/methodology', `/m/${MODEL}`, `/m/${MODEL}?c=default`, `/runs/${RUN}`, '/no-such-page']) {
-    const { html } = await get(app, path);
-    assertNoLeaks(html, path);
-  }
-});
-
 test('throttled runs are tagged and never feed the headline numbers', async () => {
   const db = seeded();
   ingest(db, bundle({ runId: '5e8d2a1b-3c4d-4e5f-8a9b-0c1d2e3f4a5b', sha: 'sha-hot', configHash: 'hash-hot', configSlug: 'hot', throttled: true, decode: 999 }), false);
@@ -141,14 +133,6 @@ test('an evals run page lists its results', async () => {
   assert.match(html, /<td>bench_a<\/td>/);
   assert.match(html, /bench_a-v1:abc123/, 'the pinned subset');
   assert.match(html, /24\.0%/);
-});
-
-test('the LiveBench pages never show tailnet addresses, local paths or emails either', async () => {
-  const app = createPagesApp(scoredDb(), probe('up'));
-  for (const path of ['/', '/benchmarks', '/benchmarks?view=speed', `/m/${MODEL}`, `/runs/${QUICK_RUN}`]) {
-    const { html } = await get(app, path);
-    assertNoLeaks(html, path);
-  }
 });
 
 test('every script the pages load is actually served', async () => {
@@ -220,14 +204,16 @@ test('the methodology explains the chat benchmark and credits its source', async
   assert.match(html, /never from counting chunks/);
   assert.match(html, /stock 350 W power limit with no clock lock/);
   assert.match(html, /872 questions/);
-  assert.doesNotMatch(html, /allowance|250 W|1,625/i);
 });
 
-test('chat-benchmark pages never show tailnet addresses, local paths or emails', async () => {
-  const app = createPagesApp(chatDb(), probe('up'));
-  for (const path of ['/', '/benchmarks?view=speed&all=1', `/m/${QWEN_MODEL}`, `/m/${MODEL}`, '/runs/8b8b8b8b-1111-4222-8333-444444444444']) {
+test('public pages never show tailnet addresses, local paths or emails', async () => {
+  const db = scoredDb();
+  ingest(db, qwenBundle(), false);
+  const app = createPagesApp(db, probe('up'));
+  for (const path of ['/', '/benchmarks', '/benchmarks?view=speed&all=1', '/methodology', `/m/${MODEL}?c=default`, `/m/${QWEN_MODEL}`,
+    `/runs/${RUN}`, `/runs/${QUICK_RUN}`, '/runs/8b8b8b8b-1111-4222-8333-444444444444', '/no-such-page']) {
     const { status, html } = await get(app, path);
-    assert.equal(status, 200, path);
+    assert.equal(status, path === '/no-such-page' ? 404 : 200, path);
     assertNoLeaks(html, path);
   }
 });

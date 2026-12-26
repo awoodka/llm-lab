@@ -136,7 +136,7 @@ export const RunRecord = z.object({
 
 export const IngestBody = z.object({
   /** Older lab versions still publish: v1 speed runs, v2 LiveBench runs. Terminal-Bench is v3 (see the refinement below). */
-  schema_version: z.union([z.literal(1), z.literal(2), z.literal(SCHEMA_VERSION)]),
+  schema_version: z.literal([1, 2, SCHEMA_VERSION]),
   bundle_sha: z.string(),
   base_model: BaseModelInfo,
   model: ModelInfo,
