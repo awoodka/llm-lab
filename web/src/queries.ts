@@ -23,19 +23,14 @@ export type MetricRow = {
 export type EvalRow = {
   task: string;
   metric: string;
-  filter: string;
   value: number;
   stderr: number | null;
   n_samples: number | null;
-  limit_n: number | null;
-  lm_eval_version: string | null;
   harness: string | null;
   harness_version: string | null;
   subset_id: string | null;
   n_tasks: number | null;
   attempts_per_task: number | null;
-  /** How the harness was run. Two rows are only comparable when these match. */
-  gen_kwargs: Record<string, unknown> | null;
 };
 
 export type Attempt = z.infer<typeof TaskAttempt>;
@@ -44,7 +39,7 @@ export const ATTEMPT_COLUMNS = Object.keys(TaskAttempt.shape) as (keyof Attempt)
 
 export type RunSummary = {
   id: string;
-  kind: 'speed' | 'quality' | 'evals';
+  kind: 'speed' | 'evals';
   tier: string | null;
   started_at: string;
   duration_s: number | null;
@@ -74,7 +69,6 @@ export type ConfigView = {
   notes: string | null;
   /** The chat benchmark over HTTP. */
   chat: RunSummary | null;
-  quality: RunSummary | null;
   evalsQuick: RunSummary | null;
   evalsDeep: RunSummary | null;
   /** The latest Terminal-Bench run. */
@@ -92,7 +86,6 @@ export type ModelView = {
   bpw: number | null;
   file_size_bytes: number | null;
   source_repo: string | null;
-  source_file: string | null;
   source_revision: string | null;
   notes: string | null;
   base: { slug: string; name: string; family: string | null; params_b: number | null; active_params_b: number | null; arch: string };
@@ -111,12 +104,9 @@ function toRun(db: Db, r: Row, withTelemetry: boolean): RunSummary {
   const metrics = db
     .prepare('SELECT key, method, n_prompt, n_gen, depth, concurrency, value, stddev, n, unit FROM metrics WHERE run_id = ? ORDER BY key, depth, n_prompt, n_gen')
     .all(r.id) as MetricRow[];
-  const evals = (db
-    .prepare(`SELECT task, metric, filter, value, stderr, n_samples, limit_n, lm_eval_version,
-                     harness, harness_version, subset_id, n_tasks, attempts_per_task, gen_kwargs_json
-              FROM eval_results WHERE run_id = ? ORDER BY task, metric`)
-    .all(r.id) as (Omit<EvalRow, 'gen_kwargs'> & { gen_kwargs_json: string | null })[])
-    .map(({ gen_kwargs_json, ...e }) => ({ ...e, gen_kwargs: gen_kwargs_json ? JSON.parse(gen_kwargs_json) : null }));
+  const evals = db
+    .prepare('SELECT task, metric, value, stderr, n_samples, harness, harness_version, subset_id, n_tasks, attempts_per_task FROM eval_results WHERE run_id = ? ORDER BY task, metric')
+    .all(r.id) as EvalRow[];
   const attempts = (db.prepare(`SELECT ${ATTEMPT_COLUMNS.join(', ')} FROM attempts WHERE run_id = ? ORDER BY round, rowid`).all(r.id) as Row[])
     .map((a) => ({ ...a, passed: !!a.passed, timed_out: !!a.timed_out }) as Attempt);
   return {
@@ -156,7 +146,6 @@ function loadConfigs(db: Db, modelId: number, withHistory: boolean): ConfigView[
     id: c.id, slug: c.slug, name: c.name, config_hash: c.config_hash, params: JSON.parse(c.params_json),
     launch_command: c.launch_command, notes: c.notes,
     chat: latestRun(db, c.id, 'speed', { methodLike: 'http-%' }),
-    quality: latestRun(db, c.id, 'quality'),
     evalsQuick: latestRun(db, c.id, 'evals', { tier: 'quick' }),
     evalsDeep: latestRun(db, c.id, 'evals', { tier: 'deep' }),
     coding: latestRun(db, c.id, 'evals', { tier: CODING_TIER }),
@@ -169,7 +158,7 @@ function loadConfigs(db: Db, modelId: number, withHistory: boolean): ConfigView[
 function toModel(db: Db, m: Row, withHistory: boolean): ModelView {
   return {
     id: m.id, slug: m.slug, name: m.name, engine: m.engine, format: m.format, quant: m.quant, bpw: m.bpw,
-    file_size_bytes: m.file_size_bytes, source_repo: m.source_repo, source_file: m.source_file,
+    file_size_bytes: m.file_size_bytes, source_repo: m.source_repo,
     source_revision: m.source_revision, notes: m.notes,
     base: { slug: m.base_slug, name: m.base_name, family: m.family, params_b: m.params_b, active_params_b: m.active_params_b, arch: m.arch },
     configs: loadConfigs(db, m.id, withHistory),

@@ -41,15 +41,15 @@ export function ingest(db: Db, body: IngestBody, replace: boolean) {
 
     const m = body.model;
     db.prepare(
-      `INSERT INTO models (slug, name, base_model_id, engine, format, quant, bpw, file_size_bytes, source_repo, source_file, source_revision, notes)
-       VALUES (:slug, :name, :base_model_id, :engine, :format, :quant, :bpw, :file_size_bytes, :source_repo, :source_file, :source_revision, :notes)
+      `INSERT INTO models (slug, name, base_model_id, engine, format, quant, bpw, file_size_bytes, source_repo, source_revision, notes)
+       VALUES (:slug, :name, :base_model_id, :engine, :format, :quant, :bpw, :file_size_bytes, :source_repo, :source_revision, :notes)
        ON CONFLICT (slug) DO UPDATE SET name = excluded.name, base_model_id = excluded.base_model_id, engine = excluded.engine,
          format = excluded.format, quant = excluded.quant, bpw = excluded.bpw, file_size_bytes = excluded.file_size_bytes,
-         source_repo = excluded.source_repo, source_file = excluded.source_file, source_revision = excluded.source_revision, notes = excluded.notes`,
+         source_repo = excluded.source_repo, source_revision = excluded.source_revision, notes = excluded.notes`,
     ).run({
       slug: m.slug, name: m.name, base_model_id: baseId as number, engine: m.engine, format: m.format, quant: m.quant,
       bpw: m.bpw ?? null, file_size_bytes: m.file_size_bytes ?? null, source_repo: m.source_repo ?? null,
-      source_file: m.source_file ?? null, source_revision: m.source_revision ?? null, notes: m.notes ?? null,
+      source_revision: m.source_revision ?? null, notes: m.notes ?? null,
     });
     const modelId = (db.prepare('SELECT id FROM models WHERE slug = ?').get(m.slug) as Row).id as number;
 
@@ -83,22 +83,12 @@ export function ingest(db: Db, body: IngestBody, replace: boolean) {
     ).run(ebHash, eb.engine, eb.version ?? null, eb.commit_sha ?? null, eb.build_flags ?? null, JSON.stringify(eb.extra));
     const ebId = (db.prepare('SELECT id FROM engine_builds WHERE hash = ?').get(ebHash) as Row).id as number;
 
-    let refId: number | null = null;
-    if (body.quality_ref) {
-      const q = body.quality_ref;
-      db.prepare(
-        `INSERT OR IGNORE INTO quality_refs (base_model_id, ref_label, dataset, ctx, chunks, logits_sha) VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(baseId as number, q.ref_label, q.dataset, q.ctx, q.chunks, q.logits_sha ?? null);
-      refId = (db.prepare('SELECT id FROM quality_refs WHERE base_model_id = ? AND ref_label = ? AND dataset = ? AND ctx = ? AND chunks = ?')
-        .get(baseId as number, q.ref_label, q.dataset, q.ctx, q.chunks) as Row).id as number;
-    }
-
     const r = body.run;
     db.prepare(
-      `INSERT INTO runs (id, config_id, hardware_id, engine_build_id, quality_ref_id, kind, tier, started_at, duration_s, lab_version,
+      `INSERT INTO runs (id, config_id, hardware_id, engine_build_id, kind, tier, started_at, duration_s, lab_version,
          cli_args, throttled, notes, telemetry_json, raw_json, bundle_sha)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(r.id, configRow.id as number, hwId, ebId, refId, r.kind, r.tier ?? null, r.started_at, r.duration_s ?? null, r.lab_version,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(r.id, configRow.id as number, hwId, ebId, r.kind, r.tier ?? null, r.started_at, r.duration_s ?? null, r.lab_version,
       r.cli_args, r.throttled ? 1 : 0, r.notes ?? null, JSON.stringify(r.telemetry), JSON.stringify(r.raw), body.bundle_sha);
 
     const insMetric = db.prepare(
@@ -110,13 +100,11 @@ export function ingest(db: Db, body: IngestBody, replace: boolean) {
         x.samples ? JSON.stringify(x.samples) : null);
     }
     const insEval = db.prepare(
-      `INSERT INTO eval_results (run_id, task, metric, filter, value, stderr, n_samples, limit_n, lm_eval_version, gen_kwargs_json,
-         harness, harness_version, subset_id, n_tasks, attempts_per_task)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO eval_results (run_id, task, metric, value, stderr, n_samples, harness, harness_version, subset_id, n_tasks, attempts_per_task)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const e of body.eval_results) {
-      insEval.run(r.id, e.task, e.metric, e.filter, e.value, e.stderr ?? null, e.n_samples ?? null, e.limit_n ?? null,
-        e.lm_eval_version ?? null, JSON.stringify(e.gen_kwargs),
+      insEval.run(r.id, e.task, e.metric, e.value, e.stderr ?? null, e.n_samples ?? null,
         e.harness ?? null, e.harness_version ?? null, e.subset_id ?? null, e.n_tasks ?? null, e.attempts_per_task ?? null);
     }
     const insAttempt = db.prepare(

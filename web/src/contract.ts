@@ -1,4 +1,5 @@
-// Mirror of lab/src/lab/schema.py (RunBundle). Bump SCHEMA_VERSION on both sides together.
+// The parts of lab/src/lab/schema.py's RunBundle that the site keeps; anything else in a bundle is dropped.
+// Bump SCHEMA_VERSION on both sides together.
 import { z } from 'zod';
 
 export const SCHEMA_VERSION = 3;
@@ -30,7 +31,6 @@ export const ModelInfo = z.object({
   bpw: optNum,
   file_size_bytes: z.number().int().nullish(),
   source_repo: optStr,
-  source_file: optStr,
   source_revision: optStr,
   notes: optStr,
 });
@@ -81,28 +81,14 @@ export const Metric = z.object({
   samples: z.array(num).nullish(),
 });
 
-export const QualityRef = z.object({
-  base: z.string(),
-  ref_label: z.string(),
-  dataset: z.string(),
-  ctx: z.number().int(),
-  chunks: z.number().int(),
-  logits_sha: optStr,
-});
-
 export const EvalResult = z.object({
   task: z.string(),
   metric: z.string(),
-  filter: z.string().default('none'),
   /** Fraction (0-1); the site shows and scores it as a percentage. */
   value: num,
   stderr: optNum,
   n_samples: z.number().int().nullish(),
-  limit_n: z.number().int().nullish(),
-  /** v1 field, kept for old rows; v2 runs send harness/harness_version instead. */
-  lm_eval_version: optStr,
-  gen_kwargs: z.record(z.string(), z.unknown()).default({}),
-  // schema v2: which harness produced this, over which pinned subset
+  // which harness produced this, over which pinned subset
   harness: optStr,
   harness_version: optStr,
   subset_id: optStr,
@@ -135,7 +121,7 @@ export const TaskAttempt = z.object({
 
 export const RunRecord = z.object({
   id: z.string().uuid(),
-  kind: z.enum(['speed', 'quality', 'evals']),
+  kind: z.enum(['speed', 'evals']),
   tier: optStr,
   status: z.literal('ok'),
   started_at: z.string(),
@@ -144,10 +130,8 @@ export const RunRecord = z.object({
   cli_args: z.string(),
   throttled: z.boolean(),
   notes: optStr,
-  error: optStr,
   telemetry: z.array(z.record(z.string(), num)).default([]),
   raw: z.record(z.string(), z.unknown()).default({}),
-  published_at: optStr,
 });
 
 export const IngestBody = z.object({
@@ -161,7 +145,6 @@ export const IngestBody = z.object({
   engine_build: EngineBuild,
   run: RunRecord,
   metrics: z.array(Metric),
-  quality_ref: QualityRef.nullish(),
   eval_results: z.array(EvalResult).default([]),
   attempts: z.array(TaskAttempt).default([]),
 }).superRefine((b, ctx) => {
@@ -181,8 +164,6 @@ export type IngestBody = z.infer<typeof IngestBody>;
 
 export const HostedBody = z.object({
   config_hash: z.string().nullable(),
-  /** Ignored: the chat link is site configuration (CHAT_URL). Still accepted from older lab versions. */
-  chat_url: z.string().nullish(),
 });
 
 /** Mirror of lab/src/lab/publish.py put_pause(): benchmarks, evals and `lab serve` pause the hosted model;

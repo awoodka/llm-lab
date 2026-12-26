@@ -475,11 +475,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
 
         <section>
           <h2>Quality</h2>
-          {cfg.quality ? (
-            <MetricTable metrics={cfg.quality.metrics} />
-          ) : (
-            <p class="muted">Not measured yet: perplexity and KL-divergence against a reference quant.</p>
-          )}
+          <p class="muted">Not measured yet: perplexity and KL-divergence against a reference quant.</p>
         </section>
 
         {(cfg.evalsQuick || cfg.evalsDeep) && (
@@ -676,7 +672,7 @@ const EvalTable = (props: { evals: EvalRow[] }) => (
         {props.evals.map((e) => (
           <tr>
             <td>{e.task}</td>
-            <td>{e.metric}{e.filter && e.filter !== 'none' ? ` (${e.filter})` : ''}</td>
+            <td>{e.metric}</td>
             <td class="num">{num(e.value * 100, 1)}%</td>
             <td class="num">{e.stderr != null ? `${num(e.stderr * 100, 1)}%` : DASH}</td>
             <td class="num">{e.n_tasks ?? e.n_samples ?? DASH}</td>
