@@ -5,7 +5,7 @@ import pytest
 from typer.testing import CliRunner
 
 from lab import cli, paths, publish
-from lab.gpu import hosted
+from lab.gpu import hosted, lock
 
 
 @pytest.fixture
@@ -106,6 +106,18 @@ def test_recover_still_restarts_chat_in_hosting_mode(chat):
     hosted.PAUSED_BY.write_text(json.dumps({"pid": 2**22 + 1, "purpose": "bench speed gemma/32k"}))
     assert lab("hosted", "recover")[0] == 0
     assert chat["active"] and chat["calls"] == ["start", ("pause", True, "starting", None)]
+
+
+def test_a_job_that_finds_the_gpu_taken_keeps_the_record_of_who_paused_chat(chat, tmp_path, monkeypatch):
+    """`recover` needs it if the job that did pause chat dies."""
+    monkeypatch.setattr(hosted, "gpu_lock", lock.gpu_lock)
+    for name in ("GPU_LOCK", "GPU_LOCK_HOLDER"):
+        monkeypatch.setattr(paths, name, tmp_path / name)
+    with hosted.exclusive_gpu("bench speed gemma/32k"):
+        with pytest.raises(lock.LockBusy), hosted.exclusive_gpu("serve qwen/64k"):
+            pass
+        assert hosted.PAUSED_BY.exists()
+    assert not hosted.PAUSED_BY.exists() and chat["active"]
 
 
 @pytest.mark.parametrize("command", [["hosted", "start"], ["promote", "qwen/64k"]])

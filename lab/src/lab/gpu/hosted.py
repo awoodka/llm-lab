@@ -247,4 +247,4 @@ def exclusive_gpu(purpose: str, wait: bool = False, keep_paused: bool = False, c
                 report_starting()
             else:
                 _report_pause(False)
-        PAUSED_BY.unlink(missing_ok=True)
+            PAUSED_BY.unlink(missing_ok=True)
