@@ -27,5 +27,6 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]  # benchmark records under runs/ hold files that pytest takes for tests
 markers = ["docker: real Harbor trials in real containers, minutes long. Needs the docker group."]
 addopts = "-m 'not docker'"

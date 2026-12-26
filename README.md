@@ -134,8 +134,9 @@ The script picks its own flags, and `env` and `extra_args` add to them. The laun
 its commit or has local changes. The script starts with a clean environment, so nothing from your shell reaches it.
 
 These setups answer one request at a time. For the hosted chat that means Open WebUI's title, tag and follow-up requests
-wait in line with your next message. Muse's chat config, `256k-dflash-chat`, keeps a prompt cache in host memory, so the
-conversation isn't read again after each of them.
+wait in line with your next message. It shows on the second message of a chat, and most after a very long first one.
+Muse's chat config, `256k-dflash-chat`, keeps a prompt cache in host memory, so the conversation isn't read again after
+each of them.
 
 ### Any model: plain `vllm serve`
 
@@ -187,7 +188,7 @@ and a job to do, and the task's own tests decide whether it is solved. The site'
 [methodology page](https://localinference.alexwoodka.com/methodology) explains the tasks, the rules and the ranking.
 
 ```sh
-lab/scripts/install-tbench.sh <commit>       # once: a fixed copy of the lab for the queue, and its systemd units
+lab/scripts/install-tbench.sh <commit>       # first, and again after the lab changes: the queue runs from a fixed copy
 cd lab
 uv run lab tbench plan <name> <model>/<config> <model>/<config> --rounds 2
 sudo systemctl start lab-tbench              # days of work; the lab goes into lab mode until it ends
@@ -286,6 +287,7 @@ chat off at once, delete its public hostname in Cloudflare or run `docker networ
 
 ```sh
 cd lab && uv run pytest
+sg docker -c "uv run pytest -m docker"     # minutes long: real Harbor trials in real containers, no model needed
 cd web && npm test && npx tsc --noEmit
 INGEST_TOKEN=devtoken npm run dev          # pages on http://127.0.0.1:3000, publishing API on http://127.0.0.1:3100
 scripts/prepush-check.sh                   # before a push: your private literals (~/.config/llm-lab) in all history
