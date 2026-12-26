@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { HostedBody, IngestBody, PauseBody } from '../contract.ts';
 import { contentHash, tx, type Db } from '../db.ts';
+import { modelUrl } from '../format.ts';
 
 class Conflict extends Error {}
 
@@ -77,7 +78,7 @@ export function apiRoutes(db: Db) {
     if (!parsed.success) return c.json({ error: 'invalid bundle', issues: parsed.error.issues.slice(0, 20) }, 400);
     try {
       const result = ingest(db, parsed.data, c.req.query('replace') === '1');
-      return c.json({ ...result, run_id: parsed.data.run.id, url: `/m/${parsed.data.model.slug}?c=${parsed.data.config.slug}` });
+      return c.json({ ...result, run_id: parsed.data.run.id, url: modelUrl(parsed.data.model.slug, parsed.data.config.slug) });
     } catch (err) {
       if (err instanceof Conflict) return c.json({ error: err.message }, 409);
       throw err;

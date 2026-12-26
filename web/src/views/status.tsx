@@ -1,3 +1,4 @@
+import { modelUrl } from '../format.ts';
 import type { HostingView, PauseReason } from '../status.ts';
 
 const DOT = { online: 'ok', starting: 'busy', paused: 'busy', lab: 'off', offline: 'off' } as const;
@@ -17,13 +18,13 @@ export const StatusLine = (props: { view: HostingView }) => {
         </span>
       ) : v.state === 'paused' ? (
         <span>
-          <strong>Paused:</strong> {PAUSE_TEXT[v.reason]} {v.model.slug ? <a href={`/m/${encodeURIComponent(v.model.slug)}`}>{v.model.name}</a> : v.model.name} right now
+          <strong>Paused:</strong> {PAUSE_TEXT[v.reason]} {v.model.slug ? <a href={modelUrl(v.model.slug)}>{v.model.name}</a> : v.model.name} right now
         </span>
       ) : (
         <span>
           <strong>{LABEL[v.state]}</strong>
           {h?.model_slug && (
-            <> · <a href={`/m/${encodeURIComponent(h.model_slug)}?c=${encodeURIComponent(h.config_slug ?? '')}`}>{h.model_name} · {h.config_name}</a></>
+            <> · <a href={modelUrl(h.model_slug, h.config_slug!)}>{h.model_name} · {h.config_name}</a></>
           )}
         </span>
       )}

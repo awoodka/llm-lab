@@ -175,10 +175,13 @@ export function getPause(db: Db) {
   ).get() as PauseRow | undefined) ?? null;
 }
 
-export function getHardware(db: Db) {
+/** Each distinct machine and engine build with a published run. */
+export type Hardware = { hardware: Row[]; builds: Row[] };
+
+export function getHardware(db: Db): Hardware {
   return {
-    hardware: db.prepare('SELECT DISTINCT gpu_name, gpu_vram_mb, driver, cuda, power_limit_w, cpu_model, cpu_threads_visible, ram_mb FROM hardware_snapshots h WHERE EXISTS (SELECT 1 FROM runs r WHERE r.hardware_id = h.id)').all() as Row[],
-    builds: db.prepare('SELECT DISTINCT engine, commit_sha FROM engine_builds e WHERE EXISTS (SELECT 1 FROM runs r WHERE r.engine_build_id = e.id) ORDER BY engine').all() as Row[],
+    hardware: db.prepare('SELECT DISTINCT gpu_name, gpu_vram_mb, driver, cuda, power_limit_w, cpu_model, cpu_threads_visible, ram_mb FROM hardware_snapshots h WHERE EXISTS (SELECT 1 FROM runs r WHERE r.hardware_id = h.id)').all(),
+    builds: db.prepare('SELECT DISTINCT engine, commit_sha FROM engine_builds e WHERE EXISTS (SELECT 1 FROM runs r WHERE r.engine_build_id = e.id) ORDER BY engine').all(),
   };
 }
 
