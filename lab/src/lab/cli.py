@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -53,10 +54,21 @@ def _check_power() -> None:
         _fail(str(e))
 
 
+def _as_ctrl_c(signum: int, frame: object) -> None:
+    signal.signal(signum, signal.SIG_IGN)  # a closing terminal can send SIGHUP twice, and once is enough
+    raise KeyboardInterrupt
+
+
 @app.callback()
 def _startup(ctx: typer.Context) -> None:
-    if ctx.invoked_subcommand != "tbench":  # looking at the queue must never try the GPU lock it is about to take
-        hosted.recover_paused_hosted()
+    if ctx.invoked_subcommand == "tbench":  # has its own signals, and must not try the GPU lock it is about to take
+        return
+    # A model server runs in its own process group, so it outlives a lab that dies without stopping it, and chat could
+    # not start again beside it.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) is signal.SIG_DFL:  # under `nohup` a closed terminal is ignored on purpose
+            signal.signal(sig, _as_ctrl_c)
+    hosted.recover_paused_hosted()
 
 
 def _refuse_in_lab_mode() -> None:
@@ -109,18 +121,11 @@ def gpu_run(
 
     Usage: lab gpu run --label x/y -- COMMAND ARGS... Ctrl-C or SIGTERM stops the command's whole group.
     """
-    import signal
-
     from lab.engines.process import ServerProcess
 
     if not ctx.args:
         _fail("usage: lab gpu run [--label x/y] -- <command> [args...]")
     _check_power()
-
-    def _interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, _interrupt)
     rc = 130
     with hosted.exclusive_gpu(f"serve {label}", wait=wait, cool=False):
         server = ServerProcess(list(ctx.args))
