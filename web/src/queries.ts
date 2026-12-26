@@ -31,7 +31,7 @@ export type EvalRow = {
 
 export type Attempt = z.infer<typeof TaskAttempt>;
 
-export const ATTEMPT_COLUMNS = Object.keys(TaskAttempt.shape) as (keyof Attempt)[];
+const ATTEMPT_COLUMNS = Object.keys(TaskAttempt.shape) as (keyof Attempt)[];
 
 export type Run = {
   id: string;

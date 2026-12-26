@@ -8,8 +8,9 @@ export const SCHEMA_VERSION = 3;
 export const CODING_TIER = 'terminal-bench';
 
 const num = z.number();
-const optNum = z.number().nullish();
-const optStr = z.string().nullish();
+const optNum = z.number().nullable().default(null);
+const optInt = z.number().int().nullable().default(null);
+const optStr = z.string().nullable().default(null);
 
 export const BaseModelInfo = z.object({
   slug: z.string(),
@@ -24,12 +25,11 @@ export const BaseModelInfo = z.object({
 export const ModelInfo = z.object({
   slug: z.string(),
   name: z.string(),
-  base: z.string(),
   engine: z.enum(['vllm', 'llama.cpp']),
   format: z.string(),
   quant: z.string(),
   bpw: optNum,
-  file_size_bytes: z.number().int().nullish(),
+  file_size_bytes: optInt,
   source_repo: optStr,
   source_revision: optStr,
   notes: optStr,
@@ -76,9 +76,9 @@ export const Metric = z.object({
   concurrency: z.number().int().default(1),
   value: num,
   stddev: optNum,
-  n: z.number().int().nullish(),
+  n: optInt,
   unit: z.string(),
-  samples: z.array(num).nullish(),
+  samples: z.array(num).nullable().default(null),
 });
 
 export const EvalResult = z.object({
@@ -87,13 +87,13 @@ export const EvalResult = z.object({
   /** Fraction (0-1); the site shows and scores it as a percentage. */
   value: num,
   stderr: optNum,
-  n_samples: z.number().int().nullish(),
+  n_samples: optInt,
   // which harness produced this, over which pinned subset
   harness: optStr,
   harness_version: optStr,
   subset_id: optStr,
-  n_tasks: z.number().int().nullish(),
-  attempts_per_task: z.number().int().nullish(),
+  n_tasks: optInt,
+  attempts_per_task: optInt,
 });
 
 /** One graded try at one Terminal-Bench task. */
@@ -108,13 +108,13 @@ export const TaskAttempt = z.object({
   error: optStr,
   work_s: num,
   grade_s: num,
-  turns: z.number().int().nullish(),
-  summaries: z.number().int().nullish(),
+  turns: optInt,
+  summaries: optInt,
   gpu_j: optNum,
   prompt_tokens: z.number().int(),
-  cached_tokens: z.number().int().nullish(),
+  cached_tokens: optInt,
   completion_tokens: z.number().int(),
-  reasoning_tokens: z.number().int().nullish(),
+  reasoning_tokens: optInt,
   request_s: num,
   cap_hits: z.number().int().default(0),
 });
@@ -174,5 +174,5 @@ export const PauseBody = z.object({
   reason: z.enum(['bench', 'serve', 'evals', 'starting', 'lab']).nullable(),
   ref: z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/).nullable(),
   /** Same limit as MODE_REASON_MAX in lab/src/lab/cli.py. */
-  note: z.string().trim().min(1).max(80).nullish(),
+  note: z.string().trim().min(1).max(80).nullable().default(null),
 });

@@ -1,9 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
+import type { SQLInputValue } from 'node:sqlite';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { HostedBody, IngestBody, PauseBody } from '../contract.ts';
 import { contentHash, tx, type Db } from '../db.ts';
-import { ATTEMPT_COLUMNS } from '../queries.ts';
 
 class Conflict extends Error {}
 
@@ -19,100 +19,51 @@ function requireToken(): MiddlewareHandler {
   };
 }
 
-type Row = Record<string, unknown>;
+type Row = Record<string, SQLInputValue>;
+
+/** The columns are the row's keys. They come from the contract or from here, never from a request. */
+const insertSql = (table: string, row: Row) =>
+  `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map((c) => `:${c}`).join(', ')})`;
 
 export function ingest(db: Db, body: IngestBody, replace: boolean) {
+  const insert = (table: string, row: Row) => db.prepare(insertSql(table, row)).run(row);
+  /** Adds a row, or changes only its `update` columns when one with the same `key` is there. Returns its id either way. */
+  const upsert = (table: string, key: string, row: Row, update = Object.keys(row)) =>
+    db.prepare(`${insertSql(table, row)} ON CONFLICT (${key}) DO UPDATE SET ${update.map((c) => `${c} = excluded.${c}`).join(', ')} RETURNING id`).get(row)!.id;
+
   return tx(db, () => {
-    const existing = db.prepare('SELECT bundle_sha FROM runs WHERE id = ?').get(body.run.id) as Row | undefined;
+    const { telemetry, raw, status: _ok, ...run } = body.run;
+    const existing = db.prepare('SELECT bundle_sha FROM runs WHERE id = ?').get(run.id);
     if (existing) {
       if (existing.bundle_sha === body.bundle_sha) return { status: 'unchanged' as const };
-      if (!replace) throw new Conflict(`run ${body.run.id} already published with different content (use --replace)`);
-      db.prepare('DELETE FROM runs WHERE id = ?').run(body.run.id);
+      if (!replace) throw new Conflict(`run ${run.id} already published with different content (use --replace)`);
+      db.prepare('DELETE FROM runs WHERE id = ?').run(run.id);
     }
 
-    const b = body.base_model;
-    db.prepare(
-      `INSERT INTO base_models (slug, name, family, params_b, active_params_b, arch, hf_repo)
-       VALUES (:slug, :name, :family, :params_b, :active_params_b, :arch, :hf_repo)
-       ON CONFLICT (slug) DO UPDATE SET name = excluded.name, family = excluded.family, params_b = excluded.params_b,
-         active_params_b = excluded.active_params_b, arch = excluded.arch, hf_repo = excluded.hf_repo`,
-    ).run({ ...b, family: b.family ?? null, params_b: b.params_b ?? null, active_params_b: b.active_params_b ?? null, hf_repo: b.hf_repo ?? null });
-    const baseId = (db.prepare('SELECT id FROM base_models WHERE slug = ?').get(b.slug) as Row).id;
+    const model_id = upsert('models', 'slug', { ...body.model, base_model_id: upsert('base_models', 'slug', body.base_model) });
 
-    const m = body.model;
-    db.prepare(
-      `INSERT INTO models (slug, name, base_model_id, engine, format, quant, bpw, file_size_bytes, source_repo, source_revision, notes)
-       VALUES (:slug, :name, :base_model_id, :engine, :format, :quant, :bpw, :file_size_bytes, :source_repo, :source_revision, :notes)
-       ON CONFLICT (slug) DO UPDATE SET name = excluded.name, base_model_id = excluded.base_model_id, engine = excluded.engine,
-         format = excluded.format, quant = excluded.quant, bpw = excluded.bpw, file_size_bytes = excluded.file_size_bytes,
-         source_repo = excluded.source_repo, source_revision = excluded.source_revision, notes = excluded.notes`,
-    ).run({
-      slug: m.slug, name: m.name, base_model_id: baseId as number, engine: m.engine, format: m.format, quant: m.quant,
-      bpw: m.bpw ?? null, file_size_bytes: m.file_size_bytes ?? null, source_repo: m.source_repo ?? null,
-      source_revision: m.source_revision ?? null, notes: m.notes ?? null,
-    });
-    const modelId = (db.prepare('SELECT id FROM models WHERE slug = ?').get(m.slug) as Row).id as number;
-
-    const cfg = body.config;
-    const bySlug = db.prepare('SELECT id, config_hash FROM configs WHERE model_id = ? AND slug = ?').get(modelId, cfg.slug) as Row | undefined;
-    if (bySlug && bySlug.config_hash !== cfg.config_hash) {
-      throw new Conflict(`config ${m.slug}/${cfg.slug} was published with different settings; create a new config slug`);
+    const { params, engine_files, ...config } = body.config;
+    if (db.prepare('SELECT 1 FROM configs WHERE model_id = ? AND slug = ? AND config_hash <> ?').get(model_id, config.slug, config.config_hash)) {
+      throw new Conflict(`config ${body.model.slug}/${config.slug} was published with different settings; create a new config slug`);
     }
-    db.prepare(
-      `INSERT INTO configs (model_id, slug, name, config_hash, params_json, launch_command, engine_files_json, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (config_hash) DO UPDATE SET name = excluded.name, notes = excluded.notes, launch_command = excluded.launch_command`,
-    ).run(modelId, cfg.slug, cfg.name, cfg.config_hash, JSON.stringify(cfg.params), cfg.launch_command, JSON.stringify(cfg.engine_files), cfg.notes ?? null);
-    const configRow = db.prepare('SELECT id, model_id FROM configs WHERE config_hash = ?').get(cfg.config_hash) as Row;
-    if (configRow.model_id !== modelId) throw new Conflict(`config hash ${cfg.config_hash} belongs to a different model`);
+    if (db.prepare('SELECT 1 FROM configs WHERE config_hash = ? AND model_id <> ?').get(config.config_hash, model_id)) {
+      throw new Conflict(`config hash ${config.config_hash} belongs to a different model`);
+    }
+    const config_id = upsert('configs', 'config_hash', { ...config, model_id, params_json: JSON.stringify(params), engine_files_json: JSON.stringify(engine_files) }, ['name', 'notes', 'launch_command']);
 
-    const hw = body.hardware;
-    const hwHash = contentHash(hw);
-    db.prepare(
-      `INSERT OR IGNORE INTO hardware_snapshots (hash, gpu_name, gpu_vram_mb, driver, cuda, power_limit_w, pcie, cpu_model, cpu_threads_visible, ram_mb, kernel, os)
-       VALUES (:hash, :gpu_name, :gpu_vram_mb, :driver, :cuda, :power_limit_w, :pcie, :cpu_model, :cpu_threads_visible, :ram_mb, :kernel, :os)`,
-    ).run({ hash: hwHash, ...hw });
-    const hwId = (db.prepare('SELECT id FROM hardware_snapshots WHERE hash = ?').get(hwHash) as Row).id as number;
+    const hardware_id = upsert('hardware_snapshots', 'hash', { ...body.hardware, hash: contentHash(body.hardware) }, ['hash']);
 
-    const eb = body.engine_build;
+    const { extra, ...build } = body.engine_build;
     // bench_build_commit etc. are per-run observations, not build identity
-    const ebIdentity = { engine: eb.engine, version: eb.version, commit_sha: eb.commit_sha, build_flags: eb.build_flags, dirty: eb.extra.dirty ?? false };
-    const ebHash = contentHash(ebIdentity);
-    db.prepare(
-      `INSERT OR IGNORE INTO engine_builds (hash, engine, version, commit_sha, build_flags, extra_json) VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(ebHash, eb.engine, eb.version ?? null, eb.commit_sha ?? null, eb.build_flags ?? null, JSON.stringify(eb.extra));
-    const ebId = (db.prepare('SELECT id FROM engine_builds WHERE hash = ?').get(ebHash) as Row).id as number;
+    const engine_build_id = upsert('engine_builds', 'hash', { ...build, extra_json: JSON.stringify(extra), hash: contentHash({ ...build, dirty: extra.dirty ?? false }) }, ['hash']);
 
-    const r = body.run;
-    db.prepare(
-      `INSERT INTO runs (id, config_id, hardware_id, engine_build_id, kind, tier, started_at, duration_s, lab_version,
-         cli_args, throttled, notes, telemetry_json, raw_json, bundle_sha)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(r.id, configRow.id as number, hwId, ebId, r.kind, r.tier ?? null, r.started_at, r.duration_s ?? null, r.lab_version,
-      r.cli_args, r.throttled ? 1 : 0, r.notes ?? null, JSON.stringify(r.telemetry), JSON.stringify(r.raw), body.bundle_sha);
-
-    const insMetric = db.prepare(
-      `INSERT INTO metrics (run_id, key, method, n_prompt, n_gen, depth, concurrency, value, stddev, n, unit, samples_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const x of body.metrics) {
-      insMetric.run(r.id, x.key, x.method, x.n_prompt, x.n_gen, x.depth, x.concurrency, x.value, x.stddev ?? null, x.n ?? null, x.unit,
-        x.samples ? JSON.stringify(x.samples) : null);
-    }
-    const insEval = db.prepare(
-      `INSERT INTO eval_results (run_id, task, metric, value, stderr, n_samples, harness, harness_version, subset_id, n_tasks, attempts_per_task)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const e of body.eval_results) {
-      insEval.run(r.id, e.task, e.metric, e.value, e.stderr ?? null, e.n_samples ?? null,
-        e.harness ?? null, e.harness_version ?? null, e.subset_id ?? null, e.n_tasks ?? null, e.attempts_per_task ?? null);
-    }
-    const insAttempt = db.prepare(
-      `INSERT INTO attempts (run_id, ${ATTEMPT_COLUMNS.join(', ')}) VALUES (?, ${ATTEMPT_COLUMNS.map(() => '?').join(', ')})`,
-    );
-    for (const a of body.attempts) {
-      insAttempt.run(r.id, ...ATTEMPT_COLUMNS.map((key) => (typeof a[key] === 'boolean' ? Number(a[key]) : a[key] ?? null)));
-    }
+    insert('runs', {
+      ...run, throttled: Number(run.throttled), config_id, hardware_id, engine_build_id,
+      telemetry_json: JSON.stringify(telemetry), raw_json: JSON.stringify(raw), bundle_sha: body.bundle_sha,
+    });
+    for (const { samples, ...metric } of body.metrics) insert('metrics', { run_id: run.id, ...metric, samples_json: samples && JSON.stringify(samples) });
+    for (const result of body.eval_results) insert('eval_results', { run_id: run.id, ...result });
+    for (const a of body.attempts) insert('attempts', { run_id: run.id, ...a, passed: Number(a.passed), timed_out: Number(a.timed_out) });
     return { status: 'created' as const };
   });
 }
@@ -156,7 +107,7 @@ export function apiRoutes(db: Db) {
       `INSERT INTO hosted_pause (id, paused, reason, ref, note, since) VALUES (1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
        ON CONFLICT (id) DO UPDATE SET paused = excluded.paused, reason = excluded.reason, ref = excluded.ref, note = excluded.note,
          since = excluded.since`,
-    ).run(paused ? 1 : 0, reason, ref, note ?? null);
+    ).run(paused ? 1 : 0, reason, ref, note);
     return c.json({ ok: true });
   });
 
