@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hostingView, modelProbe, PAUSE_FRESH_MS, PROBE_CACHE_MS, type PauseRow } from '../src/status.ts';
 
-const HOSTED = { config_slug: 'default', config_name: 'Default', model_slug: 'gemma-3-4b-it-w4a16', model_name: 'Gemma 3 4B IT W4A16' };
+const HOSTED = { model_slug: 'gemma-3-4b-it-w4a16', model_name: 'Gemma 3 4B IT W4A16' };
 const NOW = Date.parse('2026-09-15T12:00:00.000Z');
 
 function pause(ageMs: number, overrides: Partial<NonNullable<PauseRow>> = {}): PauseRow {

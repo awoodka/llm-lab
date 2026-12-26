@@ -8,7 +8,6 @@ const PAUSE_TEXT: Record<PauseReason, string> = { bench: 'benchmarking', evals: 
 /** One line: a colored dot, the chat model's state, and which model. */
 export const StatusLine = (props: { view: HostingView }) => {
   const v = props.view;
-  const h = v.hosted;
   return (
     <span class="status">
       <span class={`dot ${DOT[v.state]}`} aria-hidden="true"></span>
@@ -23,9 +22,7 @@ export const StatusLine = (props: { view: HostingView }) => {
       ) : (
         <span>
           <strong>{LABEL[v.state]}</strong>
-          {h?.model_slug && (
-            <> · <a href={modelUrl(h.model_slug, h.config_slug!)}>{h.model_name} · {h.config_name}</a></>
-          )}
+          {v.hosted && <> · <a href={modelUrl(v.hosted.model_slug)}>{v.hosted.model_name}</a></>}
         </span>
       )}
     </span>

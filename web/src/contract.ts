@@ -162,9 +162,11 @@ export const IngestBody = z.object({
 
 export type IngestBody = z.infer<typeof IngestBody>;
 
-export const HostedBody = z.object({
-  config_hash: z.string().nullable(),
-});
+/** `<model>/<config>`, as the lab names a config. */
+const Ref = z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/);
+
+/** Mirror of lab/src/lab/publish.py put_hosted(). The config needn't be published: the site names the model. */
+export const HostedBody = z.object({ ref: Ref });
 
 /** Mirror of lab/src/lab/publish.py put_pause(): benchmarks, evals and `lab serve` pause the hosted model;
  * `starting` reports a model that is loading (vLLM takes minutes to boot); `lab` is `lab mode lab`, with the
@@ -172,7 +174,7 @@ export const HostedBody = z.object({
 export const PauseBody = z.object({
   paused: z.boolean(),
   reason: z.enum(['bench', 'serve', 'evals', 'starting', 'lab']).nullable(),
-  ref: z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/).nullable(),
+  ref: Ref.nullable(),
   /** Same limit as MODE_REASON_MAX in lab/src/lab/cli.py. */
   note: z.string().trim().min(1).max(80).nullable().default(null),
 });

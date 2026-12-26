@@ -12,6 +12,7 @@ const ADDED_COLUMNS = [
   ['eval_results', 'subset_id', 'TEXT'],
   ['eval_results', 'n_tasks', 'INTEGER'],
   ['eval_results', 'attempts_per_task', 'INTEGER'],
+  ['hosted', 'ref', 'TEXT'],
   ['hosted_pause', 'note', 'TEXT'],
 ];
 

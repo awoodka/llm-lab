@@ -1,7 +1,7 @@
 PRAGMA foreign_keys = ON;
 
 -- A table that exists already is left as it is, so these stay as the live database has them. Nothing uses quality_refs
--- and runs.quality_ref_id, models.source_file, hosted.chat_url, or eval_results' filter, limit_n, lm_eval_version and
+-- and runs.quality_ref_id, models.source_file, hosted.chat_url and hosted.config_hash, or eval_results' filter, limit_n, lm_eval_version and
 -- gen_kwargs_json any more.
 
 CREATE TABLE IF NOT EXISTS base_models (
@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 CREATE TABLE IF NOT EXISTS hosted (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   config_hash TEXT,
+  ref TEXT,
   since TEXT,
   chat_url TEXT
 );

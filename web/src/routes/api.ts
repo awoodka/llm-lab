@@ -94,9 +94,9 @@ export function apiRoutes(db: Db) {
     const parsed = HostedBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'invalid body' }, 400);
     db.prepare(
-      `INSERT INTO hosted (id, config_hash, since) VALUES (1, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-       ON CONFLICT (id) DO UPDATE SET config_hash = excluded.config_hash, since = excluded.since`,
-    ).run(parsed.data.config_hash);
+      `INSERT INTO hosted (id, ref, since) VALUES (1, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+       ON CONFLICT (id) DO UPDATE SET ref = excluded.ref, since = excluded.since`,
+    ).run(parsed.data.ref);
     return c.json({ ok: true });
   });
 
