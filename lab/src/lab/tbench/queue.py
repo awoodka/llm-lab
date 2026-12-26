@@ -154,8 +154,9 @@ class Queue:
         _say(f"{ref} round {n}: {task.id}, try {try_n}")
         self.log(TryStarted(at=now_iso(), **which))
         try:
-            outcome = harbor.run_try(task, trial=trial, run_dir=session.rd.path, proxy=session.proxy, model_name=session.name,
-                                     ctx=session.cfg.params.ctx, server_alive=session.alive, energy_j=session.telemetry.energy_j)
+            outcome = harbor.run_try(
+                task, trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect, model_name=session.name,
+                ctx=session.cfg.params.ctx, server_alive=session.alive, energy_j=session.telemetry.energy_j)
         except Exception as e:  # noqa: BLE001 - one task that breaks the lab must not end the queue
             traceback.print_exc()
             outcome = SetupFailed(cause="environment", error_type=type(e).__name__)

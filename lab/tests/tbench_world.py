@@ -268,7 +268,7 @@ def main() -> None:
         if [p for p in (world / "servers").iterdir() if _alive(int(p.name))]:
             raise hosted.GpuBusy("a server is still on the GPU")
 
-    def run_try(spec, *, trial, run_dir, proxy, model_name, ctx, server_alive, energy_j):
+    def run_try(spec, *, trial, run_dir, upstream, model_name, **_):
         (run_dir / "trials" / trial).mkdir(parents=True)
         path = world / "behaviour.json"
         does = json.loads(path.read_text()) if path.exists() else {}
@@ -286,7 +286,7 @@ def main() -> None:
                 child.wait()
         if how == "crash":
             try:
-                httpx.post(f"{proxy.upstream}/die", json={})
+                httpx.post(f"{upstream}/die", json={})
             except httpx.HTTPError:
                 pass
             return SetupFailed(cause="model_server")

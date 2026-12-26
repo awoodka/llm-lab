@@ -7,8 +7,6 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from lab.evals.cap import Cap
-from lab.evals.proxy import AllowanceProxy
 from lab.tbench import harbor
 from lab.tbench.records import Graded, SetupFailed, TaskSpec
 from test_proxy import FakeServer
@@ -72,6 +70,7 @@ def attempt(tmp_path, monkeypatch, dialect):
     server = FakeServer()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    (tmp_path / "logs").mkdir()
     monkeypatch.setenv("PATH", str(bin_dir), prepend=":")
     monkeypatch.setattr(harbor, "HARBOR", bin_dir / "harbor")
 
@@ -85,9 +84,8 @@ def attempt(tmp_path, monkeypatch, dialect):
         if before:
             before(server)
         counter = iter([10.0, 25.0])
-        with AllowanceProxy(server.url, Cap(ctx=65536), dialect=dialect) as proxy:
-            return harbor.run_try(SPEC, trial="tb21-r1", run_dir=tmp_path, proxy=proxy, model_name="a/b", ctx=65536,
-                                  server_alive=lambda: alive, energy_j=lambda: next(counter))  # fmt: skip
+        return harbor.run_try(SPEC, trial="tb21-r1", run_dir=tmp_path, upstream=server.url, dialect=dialect, model_name="a/b", ctx=65536,
+                              server_alive=lambda: alive, energy_j=lambda: next(counter))  # fmt: skip
 
     yield run
     server.close()
