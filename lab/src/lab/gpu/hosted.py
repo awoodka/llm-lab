@@ -158,8 +158,7 @@ def enter_lab_mode(reason: str) -> dict:
     # Before stopping chat, so a job finishing or the recover timer can't start it again in between.
     paths.LAB_MODE.write_text(json.dumps(mode))
     _systemctl("disable", UNIT)  # so a reboot doesn't bring chat back either
-    if hosted_active():
-        stop_hosted()
+    stop_hosted()  # active or not: a crashed unit is inactive until systemd starts it again
     report_lab_mode(mode)
     return mode
 

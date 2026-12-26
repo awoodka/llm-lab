@@ -42,7 +42,7 @@ def calls(tmp_path, monkeypatch):
     monkeypatch.setattr(hosted, "hosted_active", lambda: True)
     monkeypatch.setattr(hosted, "stop_hosted", lambda: calls.append("stop"))
     monkeypatch.setattr(hosted, "wait_gpu_idle", lambda: None)
-    monkeypatch.setattr(publish, "put_hosted", lambda config_hash: calls.append("put_hosted"))
+    monkeypatch.setattr(publish, "put_hosted", lambda ref: calls.append(("put_hosted", ref)))
     monkeypatch.setattr(publish, "put_pause", lambda paused, reason=None, ref=None, note=None: calls.append(("pause", paused, reason, ref)))
     return calls
 
@@ -64,7 +64,7 @@ def test_promote_switches_the_hosted_model_and_tells_the_site(calls, monkeypatch
     _start_with(monkeypatch, calls, True)
     result = CliRunner().invoke(cli.app, ["promote", NEW])
     assert result.exit_code == 0, result.output
-    assert calls == ["stop", ("pause", True, "starting", NEW), ("start", NEW, 1500), "put_hosted", ("pause", False, None, None)]
+    assert calls == ["stop", ("pause", True, "starting", NEW), ("start", NEW, 1500), ("put_hosted", NEW), ("pause", False, None, None)]
     assert json.loads(paths.HOSTED_JSON.read_text())["engine"] == "vllm"
     assert "/models/new-w4a16" in paths.HOSTED_SH.read_text()
 
@@ -79,6 +79,18 @@ def test_failed_promote_rolls_back_to_the_previous_model(calls, monkeypatch, eng
     assert [c for c in calls if c[0] != "pause"] == ["stop", ("start", NEW, 1500), "stop", ("start", OLD, 1500)]
     assert ("pause", True, "starting", OLD) in calls
     assert _hosted_ref() == OLD and paths.HOSTED_SH.read_text() == "#!/bin/sh\nexec old\n"
+
+
+def test_a_gpu_that_stays_busy_brings_the_previous_model_back(calls, monkeypatch):
+    def busy():
+        raise hosted.GpuBusy("900 MiB VRAM still in use")
+
+    monkeypatch.setattr(hosted, "wait_gpu_idle", busy)
+    _start_with(monkeypatch, calls, True)
+    result = CliRunner().invoke(cli.app, ["promote", NEW])
+    assert result.exit_code == 1 and "900 MiB" in result.output and f"rolled back to {OLD}" in result.output
+    assert ("start", OLD, 1500) in calls and ("start", NEW, 1500) not in calls
+    assert _hosted_ref() == OLD
 
 
 def test_a_promoted_start_script_becomes_the_server_so_systemd_signals_the_real_process(calls, tmp_path, monkeypatch):

@@ -498,21 +498,20 @@ def _install_unit() -> None:
     subprocess.run(["systemctl", "--user", "enable", hosted.UNIT], check=True, capture_output=True)
 
 
-def _rollback_promote(ref: str, previous: dict[Path, str], timeout_s: float) -> None:
-    """`ref` never became healthy: end the unit's restart loop and bring back the model hosted before it."""
+def _rollback_promote(ref: str, previous: dict[Path, str], timeout_s: float, why: str) -> None:
+    """End the unit's restart loop and bring back the model hosted before `ref`."""
     hosted.stop_hosted()
-    logs = f"journalctl --user -u {hosted.UNIT} -n 50"
+    why += f" (see: journalctl --user -u {hosted.UNIT} -n 50)"
     prev_ref = json.loads(previous.get(paths.HOSTED_JSON, "{}")).get("ref")
     if not prev_ref or prev_ref == ref:
-        _fail(f"{ref} failed to become healthy and there is no previous model to roll back to; the hosted model is stopped. See: {logs}")
+        _fail(f"{why}, and there is no previous model to roll back to; the hosted model is stopped")
     for p, text in previous.items():
         p.write_text(text)
     if paths.HOSTED_SH in previous:
         paths.HOSTED_SH.chmod(0o755)
     hosted.report_starting(prev_ref)
     healthy = hosted.start_hosted(timeout_s=timeout_s)
-    _fail(f"{ref} failed to become healthy (see: {logs}); rolled back to {prev_ref}, "
-          f"which is {'healthy again' if healthy else 'NOT healthy either'}")
+    _fail(f"{why}; rolled back to {prev_ref}, which is {'healthy again' if healthy else 'NOT healthy either'}")
 
 
 @app.command()
@@ -525,24 +524,29 @@ def promote(ref: str) -> None:
     _check_power()
     previous = {p: p.read_text() for p in (paths.HOSTED_SH, paths.HOSTED_JSON) if p.is_file()}
     with gpu_lock(f"promote {ref}"):
-        if hosted.hosted_active():
-            hosted.stop_hosted()
+        hosted.stop_hosted()
         paths.HOSTED_SH.write_text(f"#!/bin/sh\nexec {shlex.join(argv)}\n")
         paths.HOSTED_SH.chmod(0o755)
         state = {"ref": ref, "engine": model.engine, "config_hash": catalog.config_hash(model, cfg), "port": HOSTED_PORT,
                  "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         paths.HOSTED_JSON.write_text(json.dumps(state, indent=2))
         _install_unit()
-        hosted.wait_gpu_idle()
+        try:
+            hosted.wait_gpu_idle()
+            busy = None
+        except hosted.GpuBusy as e:
+            busy = str(e)
+    if busy:  # after the lock, which the unit needs to start
+        _rollback_promote(ref, previous, engine.boot_timeout_s, busy)
     typer.echo(f"starting {ref} on 127.0.0.1:{HOSTED_PORT} (allowing {engine.boot_timeout_s / 60:.0f} min to boot)…")
     hosted.report_starting(ref)
     if not hosted.start_hosted(timeout_s=engine.boot_timeout_s):
-        _rollback_promote(ref, previous, engine.boot_timeout_s)
+        _rollback_promote(ref, previous, engine.boot_timeout_s, f"{ref} failed to become healthy")
     typer.echo("healthy")
     try:
         from lab.publish import put_hosted, put_pause
 
-        put_hosted(state["config_hash"])
+        put_hosted(ref)
         put_pause(False)
     except Exception as e:  # noqa: BLE001
         typer.secho(f"note: site not updated ({e})", fg="yellow")

@@ -113,10 +113,11 @@ def unpublish(rd: RunDir) -> None:
     rd.save(bundle)
 
 
-def put_hosted(config_hash: str | None) -> None:
+def put_hosted(ref: str) -> None:
+    """Tell the site which model the chat runs on."""
     client, url = _client()
     with client:
-        r = client.put(f"{url}/api/hosted", json={"config_hash": config_hash})
+        r = client.put(f"{url}/api/hosted", json={"ref": ref})
     if r.status_code >= 400:
         raise PublishError(f"hosted update failed ({r.status_code}): {r.text}")
 

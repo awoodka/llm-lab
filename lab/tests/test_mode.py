@@ -65,7 +65,13 @@ def test_lab_mode_twice_converges_and_keeps_its_start_time(chat):
     chat["calls"].clear()
     assert lab("mode", "lab", "--reason", "fine-tuning")[0] == 0
     assert hosted.lab_mode() == {"mode": "lab", "reason": "fine-tuning", "since": since}
-    assert "stop" not in chat["calls"] and ("pause", True, "lab", "fine-tuning") in chat["calls"]
+    assert ("pause", True, "lab", "fine-tuning") in chat["calls"]
+
+
+def test_lab_mode_stops_a_chat_that_systemd_is_about_to_restart(chat):
+    chat["active"] = False  # how a crashed unit looks for the 30 seconds before its next start
+    lab("mode", "lab", "--reason", "training")
+    assert "stop" in chat["calls"]
 
 
 @pytest.mark.parametrize("reason", [None, "  ", "x" * 81])
