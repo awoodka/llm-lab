@@ -86,19 +86,16 @@ def start_run(
     return RunContext(rd, bundle, time.monotonic())
 
 
-def finish_ok(ctx: RunContext, metrics: list[Metric], tel: Telemetry | None, raw: dict | None = None,
-              telemetry_every_s: float = 1.0) -> None:
+def finish_ok(ctx: RunContext, metrics: list[Metric], tel: Telemetry, raw: dict) -> None:
     run = ctx.bundle.run
     ctx.bundle.metrics = metrics
     run.status = "ok"
     run.duration_s = round(time.monotonic() - ctx.t0, 2)
-    if tel is not None:
-        summary = tel.summary()
-        run.throttled = summary["throttled"]
-        run.telemetry = tel.downsampled(telemetry_every_s)
-        run.raw["telemetry_summary"] = summary
-    if raw:
-        run.raw.update(raw)
+    summary = tel.summary()
+    run.throttled = summary["throttled"]
+    run.telemetry = tel.downsampled()
+    run.raw["telemetry_summary"] = summary
+    run.raw.update(raw)
     ctx.rd.save(ctx.bundle)
 
 

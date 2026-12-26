@@ -160,7 +160,8 @@ class ConfigSpec(Strict):
     name: str
     notes: str | None = None
     params: LaunchParams
-    eval_overrides: dict[str, Any] = Field(default_factory=dict)
+    #: Nothing reads it. The committed configs have it and their files are locked, so it still parses.
+    eval_overrides: dict[str, Any] = Field(default_factory=dict, exclude=True)
 
 
 def _load_yaml(path: Path) -> dict:

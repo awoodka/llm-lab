@@ -198,11 +198,3 @@ def test_llama_props_keep_what_a_run_needs_and_drop_the_model_path():
     assert (props["served_model"], props["n_ctx"], props["total_slots"]) == (GLIMMER, 262144, 1)
     assert props["sampling"] == {"temperature": 1.0, "min_p": 0.05}
     publish.check_no_local_paths(props)
-
-
-def test_a_one_slot_server_refuses_parallel_evals():
-    _, dialect = _llama(lambda req: httpx.Response(500))
-    cfg = catalog.load_config(GLIMMER)[1]
-    assert dialect.eval_launch(cfg, 1) == (cfg, {})
-    with pytest.raises(ValueError, match="one request at a time"):
-        dialect.eval_launch(cfg, 2)

@@ -233,10 +233,11 @@ class Telemetry:
             },
         }
 
-    def downsampled(self, every_s: float = 1.0) -> list[dict[str, float]]:
+    def downsampled(self) -> list[dict[str, float]]:
+        """One sample a second."""
         out, next_t = [], 0.0
         for s in self.samples:
             if s["t"] >= next_t:
                 out.append({k: round(v, 2) for k, v in s.items()})
-                next_t = s["t"] + every_s
+                next_t = s["t"] + 1
         return out

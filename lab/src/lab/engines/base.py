@@ -28,9 +28,9 @@ class Warmup:
 
 
 class ServerDialect(Protocol):
-    """How one engine's OpenAI-compatible server is talked to during an eval.
+    """How one engine's OpenAI-compatible server is talked to during a benchmark.
 
-    The runner and the allowance proxy hold one of these instead of branching on the engine's name. A
+    The benchmark and the allowance proxy hold one of these instead of branching on the engine's name. A
     dialect is built from a config alone — no checkout, no catalog, no GPU — so tests can use a real one
     against a stand-in server.
     """
@@ -57,10 +57,6 @@ class ServerDialect(Protocol):
 
     def props(self, client: httpx.Client, upstream: str) -> dict[str, Any]:
         """How the live server is set up, for the run's record. Never a local path: runs publish file names."""
-        ...
-
-    def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
-        """The config to serve `parallel` requests at once, and what that overrode."""
         ...
 
 

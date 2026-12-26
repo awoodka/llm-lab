@@ -245,7 +245,7 @@ def model_ls() -> None:
 # -- configs -----------------------------------------------------------------
 def _set_dotted(data: dict, key: str, value: str) -> None:
     parts = key.split(".")
-    if parts[0] not in ("params", "eval_overrides", "name", "notes"):
+    if parts[0] not in ("params", "name", "notes"):
         parts = ["params", *parts]
     cur = data
     for p in parts[:-1]:

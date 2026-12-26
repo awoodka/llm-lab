@@ -82,11 +82,6 @@ class LlamaCppDialect:
             "chat_template_caps": d["chat_template_caps"],
         }
 
-    def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
-        if parallel > 1:
-            raise ValueError("this config serves one request at a time")
-        return cfg, {}
-
 
 class Script:
     """The launch, the same for both servers. A subclass says how its server is named, spoken to and versioned."""

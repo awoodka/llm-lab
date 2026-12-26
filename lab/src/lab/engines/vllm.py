@@ -184,17 +184,6 @@ class VllmDialect:
             "chat_template_caps": {"supports_tools": tools, "supports_tool_calls": tools},
         }
 
-    def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
-        """Nothing to relaunch: the context is per request and the slots are already there.
-
-        That is the point — a parallel eval measures exactly the config that serves chat.
-        """
-        seats = cfg.params.max_seqs
-        if parallel > seats:
-            raise ValueError(f"--parallel {parallel} wants more than this config's {seats} slots (max_seqs); "
-                             "serving more would be a different config from the one that serves chat")
-        return cfg, {"parallel": parallel} if parallel > 1 else {}
-
 
 def checkout_for(commit: str | None) -> Path:
     """The launcher checkout a config's pinned commit runs from.
