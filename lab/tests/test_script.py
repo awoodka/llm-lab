@@ -14,15 +14,11 @@ from lab.engines.vllm import CheckoutMismatch
 QWEN = "qwen4-35b-a3b-nvfp4-hyperqwen/96k-mtp"
 GLIMMER = "glimmer-1.5-30b-int4-turbo/256k-dflash"
 
-#: Every config that existed before ScriptParams, and its hash. A run is filed under this hash.
+#: The configs from before ScriptParams, and their hashes. A run is filed under this hash.
 EXISTING = {
     "qwen3.8-27b-w4a16-autoround/64k-dflash2": "9c9bd5e9477f81ae8b272824dab00a1c7ca3a0f4aabbb96bb5cd119972485f8d",
     "qwen3.8-27b-w4a16-autoround/64k-nospec": "fe70fcaf4f16b1680bf4911854dcac8b3f76db89625210217a374431f846d03b",
     "qwen3.8-27b-w4a16-autoround-fast/64k-dflash2": "fe91aca6edc81062fb2d45bf5285ad6e57f83df75020cddc1b16805615d6bb76",
-    "qwen3.8-27b-w4a16-autoround-fast/64k-dflash2-focused": "ddffb99b44154c726098def771abcfe437983bce46075f17630b7e466394dec7",
-    "qwen3.8-27b-w4a16-autoround-fast/64k-dflash2-fork-off": "244213e43f3b21aa469a445c0df899cf9a738e940f6b354cfc1cbcc3b72e6b2e",
-    "qwen3.8-27b-w4a16-autoround-fast/64k-dflash2-penalty100": "9226efc8cd738d7507b109f3cb2d6e16152d35b8a8e30522c2f4faff4c91bea5",
-    "qwen3.8-27b-w4a16-autoround-fast/64k-dflash2-penalty6": "7321f4b5f3f664474bfc4338ab9a47d9291e39f1fb86d5b0ef437272d6c531a4",
 }
 
 

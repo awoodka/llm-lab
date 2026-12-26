@@ -1,6 +1,6 @@
 slug: 64k-dflash2
 name: 64k ctx, DFlash2 speculative decoding
-notes: 'Hosted chat config: syv-ai''s single-user profile SPEC=dflash2 PREFIX_CACHE=1
+notes: 'syv-ai''s single-user profile: SPEC=dflash2 PREFIX_CACHE=1
   CTX=fast (64k context, bf16 KV cache in a 5.2 GiB pool, 8 request slots).'
 params:
   launcher: single-user/start_qwen.sh

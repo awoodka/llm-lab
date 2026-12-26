@@ -1,6 +1,6 @@
 slug: 64k-dflash2
 name: 64k ctx, DFlash2 speculative decoding
-notes: 'Comparison arm: the hosted config (qwen3.8-27b-w4a16-autoround-fast/64k-dflash2) on the base
+notes: 'Comparison arm: the settings of qwen3.8-27b-w4a16-autoround-fast/64k-dflash2 on the base
   W4A16 weights instead of the fast variant.'
 params:
   launcher: single-user/start_qwen.sh
