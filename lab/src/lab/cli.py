@@ -478,6 +478,20 @@ def tbench_report(name: str | None = typer.Argument(None)) -> None:
     typer.echo(report_text(*_read_queue(name)))
 
 
+@tbench_app.command("finish")
+def tbench_finish(name: str | None = typer.Argument(None)) -> None:
+    """Complete the run records of a queue that has ended, so that `lab publish` can send them. Publishes nothing."""
+    from lab.tbench import state
+    from lab.tbench.finish import NotFinished, finish
+
+    plan, events = _read_queue(name)
+    try:
+        for rd in finish(plan, events, state.plan_dir(plan.name)):
+            typer.echo(f"{rd.path.name}: ready\npublish with: lab publish {rd.path.name}")
+    except NotFinished as e:
+        _fail(str(e))
+
+
 # -- runs --------------------------------------------------------------------
 def _print_run(rd: store.RunDir) -> None:
     b = rd.load()

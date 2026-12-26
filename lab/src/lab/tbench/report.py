@@ -1,7 +1,7 @@
 """What a plan's log says so far: the ranking, and where the queue stands. Both read the plan and the events only."""
 
-import random
 import statistics
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -10,19 +10,35 @@ from lab.tbench.records import Event, Graded, Plan, TryEnded, TryStarted
 
 #: Fewer shared tasks than this is not the benchmark any more.
 MIN_SHARED_TASKS = 38
-RESAMPLES = 10_000
 #: 95% over the three pairs that three models make.
 CONFIDENCE = 0.983
 
 
 def beats(a: Sequence[float], b: Sequence[float]) -> bool:
-    """Whether `a` is clearly better than `b`, task by task: resampling the tasks, the interval of the difference stays above 0."""
+    """Whether `a` is clearly better than `b`, task by task: resampling the tasks, the interval of the difference stays above 0.
+
+    The chances are worked out exactly, one drawn task at a time, so no random seed decides a close call. The site does
+    the same in web/src/scoring.ts.
+    """
     if not a:
         return False
-    rng = random.Random(0)
-    diffs = [x - y for x, y in zip(a, b, strict=True)]
-    means = sorted(statistics.fmean(rng.choices(diffs, k=len(diffs))) for _ in range(RESAMPLES))
-    return means[int((1 - CONFIDENCE) / 2 * RESAMPLES)] > 0
+    diffs = Counter(round(x - y, 6) for x, y in zip(a, b, strict=True))
+    sums = {0.0: 1.0}
+    for _ in a:
+        drawn: defaultdict[float, float] = defaultdict(float)
+        for total, chance in sums.items():
+            for diff, n in diffs.items():
+                drawn[round(total + diff, 6)] += chance * n / len(a)
+        sums = drawn
+    return sum(chance for total, chance in sums.items() if total <= 0) < (1 - CONFIDENCE) / 2
+
+
+def shared_tasks(position: Position) -> list[str]:
+    """The tasks that every model still in the ranking has graded in every round."""
+    ranked = [ref for ref in position.plan.refs if ref not in position.failed]
+    rounds = range(1, position.plan.rounds + 1)
+    return [t.id for t in position.plan.suite.tasks
+            if ranked and all(position.attempts[Step(n, ref), t.id].graded for ref in ranked for n in rounds)]
 
 
 def report_text(plan: Plan, events: Sequence[Event]) -> str:

@@ -68,7 +68,12 @@ def _client() -> tuple[httpx.Client, str]:
     return httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=60), url
 
 
-def publish(rd: RunDir, dry_run: bool = False, replace: bool = False) -> dict:
+#: What a Terminal-Bench run's `raw` may show. The rest of it stays on this machine.
+PUBLIC_RAW = ("plan", "rounds", "cap", "versions", "suite", "effort_marker", "sampling", "throttled_share")
+
+
+def payload(rd: RunDir) -> dict:
+    """What `publish` sends for this run, checked. Raises for a run that must not be public."""
     bundle = rd.load()
     if bundle.run.status != "ok":
         raise PublishError(f"run {rd.path.name} has status {bundle.run.status!r}; only ok runs can be published")
@@ -84,16 +89,24 @@ def publish(rd: RunDir, dry_run: bool = False, replace: bool = False) -> dict:
                 f"run {rd.path.name} has no {', '.join(missing)}; the site scores a tier as one run, so resume it "
                 f"with --benchmarks {','.join(missing)} first"
             )
-    payload = bundle.model_dump(mode="json")
-    payload["bundle_sha"] = bundle.content_sha()
-    check_no_local_paths(payload)
-    check_no_private_addresses(payload)
-    check_no_secrets(payload)
+    out = bundle.model_dump(mode="json")
+    out["bundle_sha"] = bundle.content_sha()
+    if bundle.attempts:
+        out["run"]["raw"] = {k: v for k, v in bundle.run.raw.items() if k in PUBLIC_RAW}
+    check_no_local_paths(out)
+    check_no_private_addresses(out)
+    check_no_secrets(out)
+    return out
+
+
+def publish(rd: RunDir, dry_run: bool = False, replace: bool = False) -> dict:
+    body = payload(rd)
+    bundle = rd.load()
     if dry_run:
-        return {"dry_run": True, "run_id": bundle.run.id, "metrics": len(bundle.metrics), "bytes": len(str(payload))}
+        return {"dry_run": True, "run_id": bundle.run.id, "metrics": len(bundle.metrics), "bytes": len(str(body))}
     client, url = _client()
     with client:
-        r = client.post(f"{url}/api/ingest", params={"replace": "1"} if replace else None, json=payload)
+        r = client.post(f"{url}/api/ingest", params={"replace": "1"} if replace else None, json=body)
     if r.status_code >= 400:
         raise PublishError(f"ingest failed ({r.status_code}): {r.text}")
     bundle.run.published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
