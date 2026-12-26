@@ -58,13 +58,11 @@ test('a throttled quick run is still returned', () => {
   assert.deepEqual(CONFIG(db).liveBench.map((r) => r.throttled), [true]);
 });
 
-test('an evals run needs schema v2 and a known tier', () => {
+test('an evals run needs a known tier', () => {
   const noTier = { ...evalsBundle(), run: { ...evalsBundle().run, tier: null } };
   assert.equal(IngestBody.safeParse(noTier).success, false);
   const wrongTier = { ...evalsBundle(), run: { ...evalsBundle().run, tier: 'overnight' } };
   assert.equal(IngestBody.safeParse(wrongTier).success, false);
-  const v1Evals = { ...evalsBundle(), schema_version: 1 };
-  assert.equal(IngestBody.safeParse(v1Evals).success, false);
   assert.equal(IngestBody.safeParse(evalsBundle()).success, true);
 });
 

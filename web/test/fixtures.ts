@@ -49,7 +49,7 @@ function chatMetrics(decode: number, greedy: number, spec: boolean) {
 export function bundle(o: Overrides = {}) {
   const slug = o.configSlug ?? 'default';
   return IngestBody.parse({
-    schema_version: 1,
+    schema_version: 2,
     bundle_sha: o.sha ?? 'sha-1',
     base_model: GEMMA_BASE,
     model: { slug: MODEL, name: 'Gemma 3 4B IT W4A16', base: GEMMA_BASE.slug, engine: 'vllm', format: 'safetensors', quant: 'W4A16', file_size_bytes: 2483218432 },

@@ -135,8 +135,8 @@ export const RunRecord = z.object({
 });
 
 export const IngestBody = z.object({
-  /** Older lab versions still publish: v1 speed runs, v2 LiveBench runs. Terminal-Bench is v3 (see the refinement below). */
-  schema_version: z.literal([1, 2, SCHEMA_VERSION]),
+  /** Runs from before Terminal-Bench are v2. */
+  schema_version: z.literal([2, SCHEMA_VERSION]),
   bundle_sha: z.string(),
   base_model: BaseModelInfo,
   model: ModelInfo,
@@ -149,9 +149,6 @@ export const IngestBody = z.object({
   attempts: z.array(TaskAttempt).default([]),
 }).superRefine((b, ctx) => {
   if (b.run.kind !== 'evals') return;
-  if (b.schema_version < 2) {
-    ctx.addIssue({ code: 'custom', path: ['schema_version'], message: 'evals runs require schema_version 2' });
-  }
   if (!['quick', 'deep', CODING_TIER].includes(b.run.tier ?? '')) {
     ctx.addIssue({ code: 'custom', path: ['run', 'tier'], message: `evals runs need tier 'quick', 'deep' or '${CODING_TIER}'` });
   }

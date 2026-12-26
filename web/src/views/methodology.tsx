@@ -138,9 +138,8 @@ export const Methodology = (props: Hardware) => (
       serving scripts pinned to one commit.
     </p>
     <p>
-      A benchmark never chooses how a model samples: those fields are stripped from every request, so what runs is what
-      the config was launched with. vLLM does not report that setting, so each run records it from the model's own
-      generation config plus any override in the launch.
+      A coding run never chooses how a model samples. Those fields are stripped from every request, so what runs is what
+      the config was launched with, and each run records it.
     </p>
     <p>Configs are hash-locked: changing any setting creates a new config instead of quietly rewriting published results.</p>
 
@@ -206,7 +205,7 @@ export const Methodology = (props: Hardware) => (
     <ul>
       <li>They describe this one machine, not every RTX 3090.</li>
       <li>Speed runs measure one request at a time with eight real prompts. That is not multi-user serving throughput.</li>
-      <li>Each config is benchmarked with one sampling setup, the one it serves chat with. Another setting might score differently.</li>
+      <li>Every coding run uses one sampling setup, its maker's own. Another setting might score differently.</li>
       <li>Models may have seen LiveBench v1's 2024 questions during training, which would flatter them.</li>
       <li>Output quality (perplexity, KL divergence) isn't measured yet.</li>
     </ul>

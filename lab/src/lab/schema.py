@@ -141,7 +141,7 @@ class TaskAttempt(BaseModel):
 
 class RunRecord(BaseModel):
     id: str
-    kind: Literal["speed", "quality", "evals"]
+    kind: Literal["speed", "evals"]
     tier: str | None = None
     status: Literal["running", "ok", "failed"] = "running"
     started_at: str
