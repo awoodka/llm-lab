@@ -1,4 +1,4 @@
-"""One model's server for one step of the queue, with the proxy and the telemetry around it.
+"""One model's server for one step of the queue, with the telemetry around it.
 
 The caller holds the GPU. Whatever ends the step, an error, a signal or the last task, nothing of it stays running.
 """
@@ -10,7 +10,7 @@ import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import httpx
@@ -20,25 +20,25 @@ from lab.bench.common import now_iso, start_run
 from lab.catalog import ConfigSpec, ModelSpec
 from lab.engines.base import Engine, ServerDialect, get_engine
 from lab.engines.process import ServerProcess
-from lab.evals.cap import Cap
-from lab.evals.proxy import AllowanceProxy
-from lab.evals.runner import EVAL_PORT, TELEMETRY_INTERVAL_S
 from lab.store import RunDir
 from lab.tbench import harbor, state
 from lab.tbench.effort import check_xhigh
 from lab.tbench.interrupt import deferred
+from lab.tbench.proxy import CAP_TOKENS
 from lab.tbench.records import Plan
 from lab.telemetry import Telemetry
 
 TIER = "terminal-bench"
+EVAL_PORT = 8082
+TELEMETRY_INTERVAL_S = 10.0  # not ten a second, the default: a step runs for hours
 
 
 class BootError(RuntimeError):
     """The model's server did not come up the way the plan needs it."""
 
-    def __init__(self, cause: BaseException | str):
-        super().__init__(str(cause))
-        self.error_type = "BootError" if isinstance(cause, str) else type(cause).__name__
+    @property
+    def error_type(self) -> str:
+        return type(self.__cause__ or self).__name__
 
 
 @contextmanager
@@ -51,19 +51,20 @@ def _boot_errors() -> Iterator[None]:
         raise BootError(e) from e
 
 
+@dataclass
 class Session:
-    def __init__(self, model: ModelSpec, cfg: ConfigSpec, engine: Engine, dialect: ServerDialect, rd: RunDir,
-                 proxy: AllowanceProxy, telemetry: Telemetry):
-        self.model = model
-        self.cfg = cfg
-        self.engine = engine
-        self.dialect = dialect
-        self.rd = rd
-        self.proxy = proxy
-        self.telemetry = telemetry
-        self.name = f"{model.slug}/{cfg.slug}"
-        self.url = proxy.upstream
-        self.server: ServerProcess | None = None
+    ref: str
+    model: ModelSpec
+    cfg: ConfigSpec
+    engine: Engine
+    dialect: ServerDialect
+    rd: RunDir
+    telemetry: Telemetry
+    server: ServerProcess | None = None
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{EVAL_PORT}"
 
     def boot(self) -> None:
         """Start the server, or replace it, and prove that it thinks at xhigh."""
@@ -77,7 +78,7 @@ class Session:
             self.telemetry.watch_pid = self.server.pid
             self.server.wait_healthy(f"{self.url}/health", timeout_s=self.engine.boot_timeout_s)
             with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=300.0, write=60.0, pool=60.0)) as probe:
-                warm = self.dialect.warmup(probe, self.url, self.name)
+                warm = self.dialect.warmup(probe, self.url, self.ref)
                 marker = check_xhigh(probe, self.url, self.model)
                 props = self.dialect.props(probe, self.url)
             if props.get("error"):
@@ -95,7 +96,7 @@ class Session:
         return self.server is not None and self.server.alive()
 
     def _answers(self) -> bool:
-        return self.alive() and harbor.answers(self.url, self.name)
+        return self.alive() and harbor.answers(self.url, self.ref)
 
     def make_ready(self) -> None:
         """A server that is up and free: it answers one token within a minute, after a restart if it has to."""
@@ -118,13 +119,9 @@ def serve(plan: Plan, ref: str, home: Path) -> Iterator[Session]:
         model, cfg = catalog.load_config(ref)
         engine = get_engine(model.engine, cfg)
         dialect = engine.dialect(model, cfg)
-        cap = Cap(ctx=cfg.params.ctx)
-        rd = _open_run(plan, model, cfg, engine, cap, home / "runs" / ref.replace("/", "__"))
-    with (
-        Telemetry(interval_s=TELEMETRY_INTERVAL_S, jsonl_path=rd.raw / "telemetry.jsonl") as telemetry,
-        AllowanceProxy(f"http://127.0.0.1:{EVAL_PORT}", cap, dialect=dialect, log_path=rd.logs / "requests.jsonl") as proxy,
-    ):
-        session = Session(model, cfg, engine, dialect, rd, proxy, telemetry)
+        rd = _open_run(plan, model, cfg, engine, state.run_link(home, ref))
+    with Telemetry(interval_s=TELEMETRY_INTERVAL_S, jsonl_path=rd.raw / "telemetry.jsonl") as telemetry:
+        session = Session(ref, model, cfg, engine, dialect, rd, telemetry)
         try:
             session.boot()
             yield session
@@ -132,7 +129,7 @@ def serve(plan: Plan, ref: str, home: Path) -> Iterator[Session]:
             session.stop()
 
 
-def _open_run(plan: Plan, model: ModelSpec, cfg: ConfigSpec, engine: Engine, cap: Cap, link: Path) -> RunDir:
+def _open_run(plan: Plan, model: ModelSpec, cfg: ConfigSpec, engine: Engine, link: Path) -> RunDir:
     """The one run directory a model has in a plan, for all its rounds. `link` points at it from its first step on."""
     if link.exists():
         rd = RunDir(link.resolve())
@@ -141,7 +138,7 @@ def _open_run(plan: Plan, model: ModelSpec, cfg: ConfigSpec, engine: Engine, cap
         return rd
     ctx = start_run(model, cfg, "evals", engine, catalog.resolve_model_path(model), "lab tbench run", tier=TIER)
     ctx.bundle.run.raw.update(
-        plan=plan.name, rounds=plan.rounds, cap=cap.as_raw(), versions=_versions(),
+        plan=plan.name, rounds=plan.rounds, cap={"cap_tokens": CAP_TOKENS, "ctx": cfg.params.ctx}, versions=_versions(),
         suite={"key": plan.suite.key, "commit": plan.suite.commit, "images": {t.id: f"{t.image}@{t.digest}" for t in plan.suite.tasks}},
     )
     ctx.rd.save(ctx.bundle)

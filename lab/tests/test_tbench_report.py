@@ -72,8 +72,10 @@ def test_an_empty_log_reports_without_a_ranking():
     assert "no complete round yet" in report_text(plan(), [])
 
 
-@pytest.mark.parametrize(("better_on", "clear"), [(3, False), (5, True), (12, True)])
-def test_beats_needs_more_than_a_few_tasks_of_difference(better_on, clear):
-    a = [1.0] * 41
-    b = [0.0] * better_on + [1.0] * (41 - better_on)
-    assert beats(a, b) is clear and not beats(b, a) and not beats(a, a)
+# The site ranks by the same rule and checks it on the same leads, in web/test/scoring.test.ts.
+@pytest.mark.parametrize(("better", "worse", "same", "clear"), [
+    (7, 0, 34, True), (5, 0, 36, True), (4, 0, 37, False), (14, 3, 24, True), (10, 5, 26, False), (0, 0, 41, False)])
+def test_a_lead_is_clear_only_when_resampling_the_tasks_rarely_undoes_it(better, worse, same, clear):
+    a = [1.0] * better + [0.0] * worse + [1.0] * same
+    b = [0.0] * better + [1.0] * worse + [1.0] * same
+    assert beats(a, b) is clear and beats(b, a) is False

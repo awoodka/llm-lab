@@ -77,18 +77,6 @@ def payload(rd: RunDir) -> dict:
     bundle = rd.load()
     if bundle.run.status != "ok":
         raise PublishError(f"run {rd.path.name} has status {bundle.run.status!r}; only ok runs can be published")
-    if bundle.run.raw.get("limited"):
-        raise PublishError(
-            f"run {rd.path.name} ran a --limit subset; it is a smoke test, not the pinned benchmark, so it stays local"
-        )
-    if bundle.run.kind == "evals":
-        from lab.evals.registry import missing_from_tier
-
-        if missing := missing_from_tier(bundle.run.tier, {r.task for r in bundle.eval_results}):
-            raise PublishError(
-                f"run {rd.path.name} has no {', '.join(missing)}; the site scores a tier as one run, so resume it "
-                f"with --benchmarks {','.join(missing)} first"
-            )
     out = bundle.model_dump(mode="json")
     out["bundle_sha"] = bundle.content_sha()
     if bundle.attempts:

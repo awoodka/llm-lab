@@ -318,80 +318,6 @@ def bench(
     typer.echo(f"\nrun saved: {rd.path}\npublish with: lab publish {rd.path.name}")
 
 
-# -- evals -------------------------------------------------------------------
-@app.command("eval")
-def eval_cmd(
-    ref: str,
-    tier: str = typer.Option("quick", help="quick (the tier LiveBench is in) or deep (none registered)"),
-    benchmarks: str | None = typer.Option(None, help="Comma-separated subset of the tier"),
-    limit: int | None = typer.Option(None, help="First N tasks of each benchmark: a smoke test, never publishable"),
-    attempts: int | None = typer.Option(None, help="Override attempts per task"),
-    parallel: int = typer.Option(1, help="Requests in flight, up to what the config already serves"),
-    resume: str | None = typer.Option(None, help="Continue a run: its id or directory name"),
-    stop_at: str | None = typer.Option(None, "--stop-at", help="End the sitting cleanly at HH:MM local time"),
-    wait: bool = typer.Option(False, help="Queue behind a held GPU lock instead of failing"),
-    keep_paused: bool = typer.Option(False, help="Leave the hosted model stopped afterwards"),
-) -> None:
-    """Run capability benchmarks against a config. Chat pauses while they run; publish separately."""
-    from lab.evals.registry import missing_from_tier, tier_benchmarks
-    from lab.evals.runner import run_evals, summarise
-
-    if tier not in ("quick", "deep"):
-        _fail(f"--tier is quick or deep, not {tier!r}")
-    if not tier_benchmarks(tier):
-        _fail(f"no benchmarks registered for the {tier} tier")
-    _check_power()
-    # A tier runs for hours, usually over ssh. A dropped connection or a `systemctl stop` should end the
-    # sitting the way Ctrl-C does — checkpoint saved, resumable, chat handed back — not kill it outright.
-    import signal
-
-    def _interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _interrupt)
-    rd = run_evals(
-        ref,
-        tier=tier,
-        benchmark_keys=[b.strip() for b in benchmarks.split(",")] if benchmarks else None,
-        limit=limit,
-        attempts_override=attempts,
-        parallel=parallel,
-        resume=resume,
-        stop_at=stop_at,
-        wait=wait,
-        keep_paused=keep_paused,
-        cli_args=_cli_args(),
-    )
-    typer.echo("\n" + summarise(rd))
-    bundle = rd.load()
-    typer.echo(f"\nrun saved: {rd.path}")
-    if bundle.run.status != "ok":
-        typer.echo(f"resume with: lab eval {ref} --tier {tier} --resume {rd.path.name}")
-    elif bundle.run.raw.get("limited"):
-        typer.echo("smoke test over a --limit subset: it stays local, since it is not the pinned benchmark")
-    elif missing := missing_from_tier(tier, {r.task for r in bundle.eval_results}):
-        typer.echo(f"the {tier} tier still needs {', '.join(missing)}; add it with: "
-                   f"lab eval {ref} --tier {tier} --resume {rd.path.name} --benchmarks {','.join(missing)}")
-    else:
-        typer.echo(f"publish with: lab publish {rd.path.name}")
-
-
-@app.command("eval-pin")
-def eval_pin(benchmark: str, force: bool = typer.Option(False, help="Rewrite a pin that already exists")) -> None:
-    """Pin a benchmark's task list, so later runs are comparable with earlier ones."""
-    from lab.evals.drivers import get_driver
-    from lab.evals.drivers.base import subset_file, write_pin
-    from lab.evals.registry import BY_KEY
-
-    if benchmark not in BY_KEY:
-        _fail(f"unknown benchmark {benchmark!r}; registered: {', '.join(BY_KEY) or 'none'}")
-    if subset_file(benchmark).is_file() and not force:
-        _fail(f"{subset_file(benchmark)} already exists; pass --force to rewrite it (results before and after stop being comparable)")
-    subset = get_driver(benchmark).subset()
-    typer.echo(f"wrote {write_pin(benchmark, subset)} — {len(subset.tasks)} tasks, {subset.id}")
-
-
 # -- tbench ------------------------------------------------------------------
 QUEUE_BUSY = 75  # EX_TEMPFAIL; the unit takes it for a clean end, since the queue that holds the lock does the work
 
@@ -402,7 +328,6 @@ def tbench_plan(
     refs: list[str],
     rounds: int = typer.Option(2, min=1),
     tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
-    suite: str = typer.Option("terminal-bench-2.1", help="The task list in subsets/"),
 ) -> None:
     """Write a plan, which never changes, and make it the one that `run` and the service work on."""
     from lab.tbench import state
@@ -410,19 +335,19 @@ def tbench_plan(
 
     for ref in refs:
         catalog.load_config(ref)
-    locked = Suite.model_validate_json((paths.SUBSETS / f"{suite}.json").read_text())
+    suite = Suite.model_validate_json((paths.SUBSETS / "terminal-bench-2.1.json").read_text())
     if tasks:
         wanted = set(tasks.split(","))
-        if unknown := wanted - {t.id for t in locked.tasks}:
-            _fail(f"not in {suite}: {', '.join(sorted(unknown))}")
-        locked = locked.model_copy(update={"tasks": tuple(t for t in locked.tasks if t.id in wanted)})
+        if unknown := wanted - {t.id for t in suite.tasks}:
+            _fail(f"not in {suite.key}: {', '.join(sorted(unknown))}")
+        suite = suite.model_copy(update={"tasks": tuple(t for t in suite.tasks if t.id in wanted)})
     if len(set(refs)) < len(refs):
         _fail("a model is named twice")
     try:
-        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=locked))
+        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=suite))
     except state.StateError as e:
         _fail(str(e))
-    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(locked.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
+    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(suite.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
 
 
 @tbench_app.command("run")
@@ -455,7 +380,7 @@ def _read_queue(name: str | None):
         _fail(str(e))
     if home is None:
         _fail("nothing is planned (`lab tbench plan`)")
-    return state.load_plan(home.name), state.read_events(home)
+    return state.load_plan(home), state.read_events(home)
 
 
 @tbench_app.command("status")
@@ -521,52 +446,6 @@ def runs_ls(unpublished: bool = typer.Option(False)) -> None:
 @runs_app.command("show")
 def runs_show(ref: str) -> None:
     _print_run(store.find_run(ref))
-
-
-@runs_app.command("thinking")
-def runs_thinking(
-    refs: list[str],
-    baseline: str | None = typer.Option(None, help="A run to pair the others with, task by task"),
-    fmt: str = typer.Option("table", "--format", help="table, markdown or csv"),
-    benchmarks: str | None = typer.Option(None, help="Comma-separated benchmark keys (default: all)"),
-    words: str = typer.Option("Wait,Hmm,Alternatively,Actually,Maybe", help="Marker words to count in reasoning"),
-) -> None:
-    """How eval runs spent their thinking, per benchmark: accuracy, reasoning tokens, length stops, marker rates.
-
-    With --baseline, paired deltas with bootstrap 95% intervals over tasks. Aggregates and task ids only,
-    never message text.
-    """
-    from lab.evals import efficiency
-
-    if fmt not in ("table", "markdown", "csv"):
-        _fail("--format is table, markdown or csv")
-    word_list = tuple(w for w in words.split(",") if w)
-    runs = {}
-    for ref in refs:
-        rd = store.find_run(ref)
-        runs[rd.path.name[:15]] = efficiency.load_rows(rd.path, word_list)
-    base = None
-    if baseline:
-        brd = store.find_run(baseline)
-        base = (brd.path.name[:15], efficiency.load_rows(brd.path, word_list))
-        runs.pop(base[0], None)
-    records = efficiency.thinking_report(runs, base, word_list, benchmarks.split(",") if benchmarks else None)
-    typer.echo(efficiency.render(records, word_list, fmt), nl=False)
-
-
-@runs_app.command("markers")
-def runs_markers(
-    ref: str,
-    benchmarks: str | None = typer.Option(None, help="Comma-separated benchmark keys (default: all)"),
-    top: int = typer.Option(30, help="How many sentence-opening words to list"),
-) -> None:
-    """The words a run's reasoning opens its sentences with, per 1,000 words, finished and cut-off attempts apart.
-
-    THINK_PENALTY_WORDS are chosen from this.
-    """
-    from lab.evals import efficiency
-
-    typer.echo(efficiency.markers_report(store.find_run(ref).path, benchmarks.split(",") if benchmarks else None, top), nl=False)
 
 
 # -- publish -----------------------------------------------------------------

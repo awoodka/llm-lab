@@ -18,8 +18,6 @@ import pytest
 from lab import paths
 from lab.catalog import VllmParams
 from lab.engines.vllm import VllmDialect
-from lab.evals.cap import Cap
-from lab.evals.proxy import AllowanceProxy
 from lab.tbench import harbor
 from lab.tbench.records import Graded, SetupFailed, Suite
 
@@ -126,14 +124,14 @@ class ScriptedModel:
 @pytest.fixture
 def attempt(tmp_path):
     """Run one try of regex-log against a scripted model."""
+    (tmp_path / "logs").mkdir()
 
     def run(model: ScriptedModel, *, agent_timeout_s=120.0, room=65536, trial="tb21-test"):
         counter = iter([1000.0, 1250.5])
         dialect = VllmDialect(MODEL, tmp_path, VllmParams(launcher="single-user/start_qwen.sh", launcher_commit="a" * 40))
-        with AllowanceProxy(model.url, Cap(ctx=room), dialect=dialect, log_path=tmp_path / "requests.jsonl") as proxy:
-            return harbor.run_try(
-                REGEX_LOG.model_copy(update={"agent_timeout_s": agent_timeout_s}), trial=trial, run_dir=tmp_path, proxy=proxy,
-                model_name=MODEL, ctx=room, server_alive=lambda: not model.dead, energy_j=lambda: next(counter))  # fmt: skip
+        return harbor.run_try(
+            REGEX_LOG.model_copy(update={"agent_timeout_s": agent_timeout_s}), trial=trial, run_dir=tmp_path, upstream=model.url,
+            dialect=dialect, model_name=MODEL, ctx=room, server_alive=lambda: not model.dead, energy_j=lambda: next(counter))  # fmt: skip
 
     yield run
     harbor.remove_leftovers()
@@ -222,7 +220,7 @@ def test_a_full_context_makes_the_agent_summarise_and_go_on(attempt, tmp_path):
     outcome = attempt(model, room=65600)
     assert isinstance(outcome, Graded), outcome
     assert outcome.passed and outcome.summaries >= 1 and outcome.usage.errors == 0
-    log = [json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()]
+    log = [json.loads(line) for line in (tmp_path / "logs/requests.jsonl").read_text().splitlines()]
     refused = [i for i, e in enumerate(log) if e.get("no_allowance")]
     assert refused[0] == 2 and len(refused) <= 2, "refused, not retried"
     assert log[-1]["prompt_tokens"] < 5000, "the history was cut"

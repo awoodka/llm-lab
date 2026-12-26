@@ -12,7 +12,6 @@ import socket
 import subprocess
 import sys
 import time
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -79,8 +78,8 @@ class World:
         suite = {"key": "suite", "commit": "c0", "dropped": {}, "tasks": [
             {"id": t, "category": "x", "difficulty": "easy", "agent_timeout_s": 900, "verifier_timeout_s": 900, "image": f"img/{t}",
              "digest": "sha256:0"} for t in tasks]}
-        (self.root / "subsets/suite.json").write_text(json.dumps(suite))
-        done = self.lab("tbench", "plan", name, *refs, "--rounds", str(rounds), "--suite", "suite")
+        (self.root / "subsets/terminal-bench-2.1.json").write_text(json.dumps(suite))
+        done = self.lab("tbench", "plan", name, *refs, "--rounds", str(rounds))
         assert done.returncode == 0, done.stderr
         return refs
 
@@ -199,7 +198,7 @@ def serve(world: Path, port: int, model: str) -> None:
             if self.path == "/v1/chat/completions" and (world / f"{model}-hangs").exists():
                 (world / f"{model}-hangs").unlink()
                 time.sleep(60)
-            self.reply({"count": 1, "tokens": [1], "prompt": f"{MARKER} Say ok.", "choices": [{"message": {"content": "ok"}}]})
+            self.reply({"tokens": [1], "prompt": f"{MARKER} Say ok."})
 
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
@@ -268,7 +267,7 @@ def main() -> None:
         if [p for p in (world / "servers").iterdir() if _alive(int(p.name))]:
             raise hosted.GpuBusy("a server is still on the GPU")
 
-    def run_try(spec, *, trial, run_dir, proxy, model_name, ctx, server_alive, energy_j):
+    def run_try(spec, *, trial, run_dir, upstream, dialect, model_name, ctx, server_alive, energy_j):
         (run_dir / "trials" / trial).mkdir(parents=True)
         path = world / "behaviour.json"
         does = json.loads(path.read_text()) if path.exists() else {}
@@ -286,7 +285,7 @@ def main() -> None:
                 child.wait()
         if how == "crash":
             try:
-                httpx.post(f"{proxy.upstream}/die", json={})
+                httpx.post(f"{upstream}/die", json={})
             except httpx.HTTPError:
                 pass
             return SetupFailed(cause="model_server")
@@ -294,8 +293,6 @@ def main() -> None:
             (world / f"{model_name.split('/')[0]}-hangs").touch()
         if how == "raise":
             raise ValueError("harbor.py has a bug")
-        if how in ("grading", "environment", "stuck"):
-            return SetupFailed(cause=how)
         if how == "breaks-the-machine":
             (world / "oracle-fails").touch()
             (world / "behaviour.json").unlink()
@@ -321,8 +318,7 @@ def main() -> None:
     session.get_engine = lambda name, cfg=None: Engine()
     queue.MIN_DISK_BYTES = 0
     queue.HAND_BACK_RETRY_S = 0.1
-    retry_s, give_up_s = map(float, os.environ["WAITS"].split())
-    queue.run_queue = partial(queue.run_queue, retry_s=retry_s, give_up_s=give_up_s)
+    queue.RETRY_S, queue.GIVE_UP_S = map(float, os.environ["WAITS"].split())
     cli.app(args)
 
 

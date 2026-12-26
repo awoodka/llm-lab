@@ -19,8 +19,9 @@ from typing import Any, Literal
 
 import httpx
 
+from lab.engines.base import ServerDialect
 from lab.engines.process import ServerProcess
-from lab.evals.proxy import AgentTry, AllowanceProxy
+from lab.tbench.proxy import CAP_TOKENS, AgentProxy
 from lab.tbench.records import Graded, Outcome, SetupFailed, TaskSpec
 
 TBENCH = Path.home() / "tbench"
@@ -40,22 +41,14 @@ ANSWER_TIMEOUT_S = 60.0
 #: The child gets these and nothing else of ours: the environment can hold tokens and proxy settings.
 KEPT_ENV = ("HOME", "PATH", "LANG", "TMPDIR")
 
-#: Whose result it is, by the exception Harbor recorded once the agent had started. Before that nothing is the model's.
-#: "model" means the reward stands, and so it does for a name that isn't here: Harbor grades those too.
-OWNER: dict[str, Literal["model", "model_server", "environment", "interrupted"]] = {
-    # The agent used up its time or its context. Terminus summarises first, so the last two mean that failed too.
-    "AgentTimeoutError": "model",
-    "ContextLengthExceededError": "model",
-    "OutputLengthExceededError": "model",
-    # Harbor's error for any command that fails in the container: the agent broke its shell, tmux or the container.
-    "RuntimeError": "model",
-    # Raised while grading, so there is no reward and `_judge` asks why.
-    "TestsNeverRan": "model",
-    "VerifierTimeoutError": "model",
-    "RewardFileNotFoundError": "model",
-    "RewardFileEmptyError": "model",
-    "VerifierOutputParseError": "model",
-    "AddTestsDirError": "model",
+#: Exceptions that say nothing about the model, and what caused them. This is for a try whose agent had started: before
+#: that, nothing is the model's. A name that isn't here is the model's own result:
+#: - AgentTimeoutError, ContextLengthExceededError and OutputLengthExceededError: the agent used up its time or its
+#:   context. Terminus summarises first, so the last two mean that failed too.
+#: - RuntimeError: Harbor raises it for any command that fails in the container, so the agent broke its shell, tmux or
+#:   the container.
+#: - TestsNeverRan and the others raised while grading: there is no reward then, and `_judge` asks why.
+NOT_THE_MODELS: dict[str, Literal["model_server", "environment", "interrupted"]] = {
     # litellm, once its retries ran out: requests failed, so the model was never heard. A prompt too long for the
     # context isn't among them, Harbor turns that into ContextLengthExceededError. Nor is a reply the server
     # couldn't take apart, though it ends as InternalServerError: see `_judge`.
@@ -96,27 +89,27 @@ DOWNLOADS = (
 CURL_IMAGE = "alexgshaw/configure-git-webserver:20251031"  # one of the suite's own, with curl already in it
 
 
-def run_try(spec: TaskSpec, *, trial: str, run_dir: Path, proxy: AllowanceProxy, model_name: str, ctx: int,
+def run_try(spec: TaskSpec, *, trial: str, run_dir: Path, upstream: str, dialect: ServerDialect, model_name: str, ctx: int,
             server_alive: Callable[[], bool], energy_j: Callable[[], float]) -> Outcome:
     """Run one try to its end and say what it was. Nothing a trial does makes this raise."""
-    model_info = {"max_input_tokens": ctx, "max_output_tokens": proxy.cap.tokens,
+    model_info = {"max_input_tokens": ctx, "max_output_tokens": CAP_TOKENS,
                   "input_cost_per_token": 0, "output_cost_per_token": 0}
     # Harbor refuses a hosted_vllm name with a slash in it, and the server answers to nothing else. So Harbor's own
     # name is a placeholder, and the real one goes in with each request.
     call = {"timeout": 1200, "model": f"hosted_vllm/{model_name}"}
     trial_dir = _new_trial_dir(run_dir, trial)
     joules = energy_j()
-    with proxy.agent_try(trial, trial_dir / "replies.jsonl") as agent:
+    with AgentProxy(upstream, dialect, ctx, trial=trial, log=run_dir / "logs/requests.jsonl", replies=trial_dir / "replies.jsonl") as agent:
         ran = _run_harbor(spec, trial_dir, [
             "-a", "terminus-2", "-m", "hosted_vllm/lab",
-            "--agent-kwarg", f"api_base={proxy.base_url}",
+            "--agent-kwarg", f"api_base={agent.base_url}",
             "--agent-kwarg", f"model_info={json.dumps(model_info)}",
             "--agent-kwarg", f"llm_call_kwargs={json.dumps(call)}",
             "--agent-kwarg", "proactive_summarization_threshold=36000",
             "--agent-kwarg", "record_terminal_session=false",
         ])
     joules = energy_j() - joules
-    server_lost = agent.server_lost or not server_alive() or not answers(proxy.upstream, model_name)
+    server_lost = agent.server_lost or not server_alive() or not answers(upstream, model_name)
     return _judge(spec, ran, agent, server_lost=server_lost, gpu_j=round(joules, 1))
 
 
@@ -224,7 +217,7 @@ def _watch_docker(trial: str):
 
 
 # -- whose result it is ------------------------------------------------------------------------
-def _judge(spec: TaskSpec, ran: Ran, agent: AgentTry, *, server_lost: bool, gpu_j: float) -> Outcome:
+def _judge(spec: TaskSpec, ran: Ran, agent: AgentProxy, *, server_lost: bool, gpu_j: float) -> Outcome:
     result = ran.result or {}
     error = (result.get("exception_info") or {}).get("exception_type")
     if server_lost:
@@ -234,9 +227,8 @@ def _judge(spec: TaskSpec, ran: Ran, agent: AgentTry, *, server_lost: bool, gpu_
     if not result.get("agent_execution"):
         return SetupFailed(cause="environment", error_type=error)
     malformed = error == "InternalServerError" and agent.ended_malformed
-    owner = "model" if malformed else OWNER.get(error, "model")
-    if owner != "model":
-        return SetupFailed(cause=owner, error_type=error)
+    if not malformed and (cause := NOT_THE_MODELS.get(error)):
+        return SetupFailed(cause=cause, error_type=error)
     if not result.get("verifier"):
         return SetupFailed(cause="environment", error_type=error)
 

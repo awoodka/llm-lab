@@ -4,11 +4,8 @@ import json
 import sys
 from datetime import UTC, datetime, timedelta
 
-import httpx
 import pytest
 
-from lab.evals.cap import Cap
-from lab.evals.proxy import AllowanceProxy
 from lab.tbench import harbor
 from lab.tbench.records import Graded, SetupFailed, TaskSpec
 from test_proxy import FakeServer
@@ -72,6 +69,7 @@ def attempt(tmp_path, monkeypatch, dialect):
     server = FakeServer()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    (tmp_path / "logs").mkdir()
     monkeypatch.setenv("PATH", str(bin_dir), prepend=":")
     monkeypatch.setattr(harbor, "HARBOR", bin_dir / "harbor")
 
@@ -85,9 +83,8 @@ def attempt(tmp_path, monkeypatch, dialect):
         if before:
             before(server)
         counter = iter([10.0, 25.0])
-        with AllowanceProxy(server.url, Cap(ctx=65536), dialect=dialect) as proxy:
-            return harbor.run_try(SPEC, trial="tb21-r1", run_dir=tmp_path, proxy=proxy, model_name="a/b", ctx=65536,
-                                  server_alive=lambda: alive, energy_j=lambda: next(counter))  # fmt: skip
+        return harbor.run_try(SPEC, trial="tb21-r1", run_dir=tmp_path, upstream=server.url, dialect=dialect, model_name="a/b", ctx=65536,
+                              server_alive=lambda: alive, energy_j=lambda: next(counter))  # fmt: skip
 
     yield run
     server.close()
@@ -128,6 +125,7 @@ def test_a_try_the_agent_never_started_is_the_environments_fault(attempt):
     never = finished("AgentSetupTimeoutError", agent_execution=None, verifier=None)
     assert attempt(never) == SetupFailed(cause="environment", error_type="AgentSetupTimeoutError")
 
+
 def test_harbor_that_writes_no_result_is_the_environments_fault(attempt):
     assert attempt(None) == SetupFailed(cause="environment")
 
@@ -145,8 +143,7 @@ def test_a_server_that_runs_but_fails_its_health_check_is_dead(attempt):
 
 
 def test_a_server_that_hangs_is_not_a_slow_model(attempt, monkeypatch):
-    impatient = httpx.post
-    monkeypatch.setattr(harbor.httpx, "post", lambda *a, timeout, **kw: impatient(*a, timeout=0.5, **kw))
+    monkeypatch.setattr(harbor, "ANSWER_TIMEOUT_S", 0.5)
     outcome = attempt(finished("AgentTimeoutError", 0.0), before=lambda s: setattr(s, "endless", True))
     assert outcome == SetupFailed(cause="model_server", error_type="AgentTimeoutError")
 

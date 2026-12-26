@@ -33,30 +33,30 @@ def beats(a: Sequence[float], b: Sequence[float]) -> bool:
     return sum(chance for total, chance in sums.items() if total <= 0) < (1 - CONFIDENCE) / 2
 
 
-def shared_tasks(position: Position) -> list[str]:
-    """The tasks that every model still in the ranking has graded in every round."""
-    ranked = [ref for ref in position.plan.refs if ref not in position.failed]
-    rounds = range(1, position.plan.rounds + 1)
-    return [t.id for t in position.plan.suite.tasks
-            if ranked and all(position.attempts[Step(n, ref), t.id].graded for ref in ranked for n in rounds)]
+def shared_tasks(position: Position, rounds: Sequence[int]) -> list[str]:
+    """The tasks that every ranked model has graded in each of `rounds`."""
+    steps = [Step(n, ref) for n in rounds for ref in position.ranked]
+    return [t.id for t in position.plan.suite.tasks if steps and all(position.attempts[step, t.id].graded for step in steps)]
 
 
 def report_text(plan: Plan, events: Sequence[Event]) -> str:
     """The ranking. Only rounds that every ranked model completed count, and only tasks that all of them have graded in those."""
     position = Position(plan, events)
-    ranked = [ref for ref in plan.refs if ref not in position.failed]
+    ranked = position.ranked
     n_tasks = len(plan.suite.tasks)
     rounds = [n for n in range(1, plan.rounds + 1) if ranked and all(position.done_in(Step(n, ref)) == n_tasks for ref in ranked)]
-    counted: dict[str, dict[str, list[Graded | None]]] = {
-        ref: {t.id: [position.attempts[Step(n, ref), t.id].graded for n in rounds] for t in plan.suite.tasks} for ref in ranked}
-    shared = [t.id for t in plan.suite.tasks if rounds and all(all(counted[ref][t.id]) for ref in ranked)]
-    scores = {ref: [statistics.fmean(g.passed for g in counted[ref][t] if g) for t in shared] for ref in ranked}
+    shared = shared_tasks(position, rounds)
+
+    def graded(ref: str, task: str) -> list[Graded | None]:
+        return [position.attempts[Step(n, ref), task].graded for n in rounds]
+
+    scores = {ref: [statistics.fmean(g.passed for g in graded(ref, t) if g) for t in shared] for ref in ranked}
     rank = {ref: 1 + sum(beats(scores[other], scores[ref]) for other in ranked if other != ref) for ref in ranked}
 
     lines = [f"{plan.suite.key}, plan {plan.name}: {len(rounds)} of {plan.rounds} rounds complete, {len(shared)} of {n_tasks} tasks shared", ""]
     rows = [("rank", "model", "solved", "", "timeouts", "min/task")]
     for ref in sorted(ranked, key=lambda r: (rank[r], -sum(scores[r]))) if shared else []:
-        tries = [g for t in shared for g in counted[ref][t] if g]
+        tries = [g for t in shared for g in graded(ref, t) if g]
         rows.append((str(rank[ref]), ref, f"{sum(scores[ref]):g} of {len(shared)}", f"{statistics.fmean(scores[ref]):.0%}",
                      f"{sum(g.timed_out for g in tries)} of {len(tries)}", f"{statistics.median(g.work_s for g in tries) / 60:.1f}"))
     if not shared:
@@ -68,7 +68,7 @@ def report_text(plan: Plan, events: Sequence[Event]) -> str:
         lines += ["", "The queue has not ended, so this can still change."]
     if len(shared) < MIN_SHARED_TASKS:
         lines += ["", f"Not publishable: {len(shared)} shared tasks, and it takes {MIN_SHARED_TASKS}."]
-    if dropped := [f"{t.id} ({', '.join(ref for ref in ranked if not all(counted[ref][t.id]))})"
+    if dropped := [f"{t.id} ({', '.join(ref for ref in ranked if not all(graded(ref, t.id)))})"
                    for t in plan.suite.tasks if rounds and t.id not in shared]:
         lines += ["", f"Left out for every model, because these could not grade them: {', '.join(dropped)}"]
     return "\n".join(lines)
