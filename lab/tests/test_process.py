@@ -1,4 +1,9 @@
+import os
+import signal
+import subprocess
+import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -60,3 +65,30 @@ def test_cmdline_follows_exec(tmp_path):
         while server.cmdline()[:1] != ["sleep"] and time.monotonic() < deadline:
             time.sleep(0.05)
         assert server.cmdline() == ["sleep", "300"]
+
+
+SERVE = """
+from contextlib import nullcontext
+from types import SimpleNamespace
+from lab import cli
+cli.hosted.recover_paused_hosted = lambda: None
+cli.hosted.exclusive_gpu = lambda *a, **k: nullcontext()
+cli._check_power = lambda: None
+cli.catalog.load_config = lambda ref: (SimpleNamespace(engine="any"), None)
+cli.get_engine = lambda *a: SimpleNamespace(server_argv=lambda *a, **k: ["sh", "-c", "echo $$; exec sleep 300"])
+cli.app(["serve", "m/c"])
+"""
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM])
+def test_closing_the_terminal_on_a_served_model_does_not_leave_it_on_the_gpu(sig):
+    with subprocess.Popen([sys.executable, "-c", SERVE], stdout=subprocess.PIPE, text=True) as lab:
+        lab.stdout.readline()  # the launch command
+        server = int(lab.stdout.readline())
+        lab.send_signal(sig)
+        lab.wait(timeout=10)
+    try:
+        assert _gone(server)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(server, signal.SIGKILL)

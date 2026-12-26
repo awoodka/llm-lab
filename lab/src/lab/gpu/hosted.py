@@ -18,9 +18,10 @@ from contextlib import contextmanager
 import httpx
 import pynvml
 
-from lab import paths
+from lab import paths, publish
 from lab.gpu.lock import LockBusy, gpu_lock, is_locked, read_holder
 from lab.gpu.power import check_power_limit
+from lab.telemetry import vram_used_mb
 
 UNIT = "lab-hosted.service"
 PAUSED_BY = paths.STATE / "paused_by.json"
@@ -79,16 +80,14 @@ def wait_for_health(timeout_s: float = 600) -> bool:
     return False
 
 
-def gpu_vram_used_mb(gpu_index: int = 0) -> float:
-    from lab.telemetry import vram_used_mb
-
+def gpu_vram_used_mb() -> float:
     pynvml.nvmlInit()
-    return vram_used_mb(pynvml.nvmlDeviceGetHandleByIndex(gpu_index))
+    return vram_used_mb(pynvml.nvmlDeviceGetHandleByIndex(0))
 
 
-def gpu_temp_c(gpu_index: int = 0) -> int:
+def gpu_temp_c() -> int:
     pynvml.nvmlInit()
-    return pynvml.nvmlDeviceGetTemperature(pynvml.nvmlDeviceGetHandleByIndex(gpu_index), pynvml.NVML_TEMPERATURE_GPU)
+    return pynvml.nvmlDeviceGetTemperature(pynvml.nvmlDeviceGetHandleByIndex(0), pynvml.NVML_TEMPERATURE_GPU)
 
 
 def wait_gpu_idle(timeout_s: float = 90) -> None:
@@ -98,7 +97,7 @@ def wait_gpu_idle(timeout_s: float = 90) -> None:
         if time.monotonic() > deadline:
             raise GpuBusy(
                 f"{used:.0f} MiB VRAM still in use after stopping the hosted model; "
-                "another GPU process is running (e.g. a manual vLLM server in tmux)"
+                "another GPU process is running (e.g. a model server started by hand in tmux)"
             )
         time.sleep(1)
 
@@ -120,31 +119,20 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
-def _report_pause(paused: bool, purpose: str = "") -> None:
+def _tell_site(paused: bool, reason: str | None = None, ref: str | None = None, note: str | None = None) -> None:
     """Tell the site why the chat model is down, or that it's back.
 
     Never raises: a GPU job must not fail or stall because the site is unreachable (put_pause gives up after about a second).
     """
     try:
-        from lab.publish import put_pause
-
-        words = purpose.split()
-        reason = words[0] if words and words[0] in ("bench", "serve", "evals") else None
-        ref = next((w for w in words if "/" in w), None)
-        put_pause(paused, reason if paused else None, ref if paused else None)
+        publish.put_pause(paused, reason, ref, note)
     except Exception:  # noqa: BLE001
         pass
 
 
 def report_starting(ref: str | None = None) -> None:
-    """Tell the site the hosted model is loading. vLLM takes minutes, and the site's health probe alone would say offline."""
-    try:
-        from lab.publish import put_pause
-
-        state = hosted_state()
-        put_pause(True, "starting", ref or (state or {}).get("ref"))
-    except Exception:  # noqa: BLE001
-        pass
+    """Tell the site the hosted model is loading. That can take minutes, and the site's health probe alone would say offline."""
+    _tell_site(True, "starting", ref or (hosted_state() or {}).get("ref"))
 
 
 def lab_mode() -> dict | None:
@@ -160,12 +148,7 @@ def lab_mode() -> dict | None:
 
 def report_lab_mode(mode: dict) -> None:
     """Tell the site chat is off on purpose. Unlike a job's pause, the site never treats this one as stale."""
-    try:
-        from lab.publish import put_pause
-
-        put_pause(True, "lab", None, note=mode["reason"])
-    except Exception:  # noqa: BLE001
-        pass
+    _tell_site(True, "lab", None, note=mode["reason"])
 
 
 def enter_lab_mode(reason: str) -> dict:
@@ -187,11 +170,11 @@ def enter_hosting_mode() -> str:
         raise LockBusy(f"GPU is in use by {read_holder() or 'an unknown holder'}; run `lab mode hosting` again once it ends")
     paths.LAB_MODE.unlink(missing_ok=True)
     if hosted_state() is None:
-        _report_pause(False)
+        _tell_site(False)
         return "hosting mode; no model is promoted yet (`lab promote <ref>`)"
     _systemctl("enable", UNIT)
     if hosted_active():
-        _report_pause(False)
+        _tell_site(False)
         return "hosting mode; chat is already running"
     if not start_hosted(wait_health=False):
         raise RuntimeError(f"left lab mode, but {UNIT} failed to start (see: journalctl --user -u {UNIT})")
@@ -215,12 +198,13 @@ def recover_paused_hosted() -> bool:
         if start_hosted(wait_health=False):
             report_starting()
             return True
-    _report_pause(False)
+    _tell_site(False)
     return True
 
 
 @contextmanager
 def exclusive_gpu(purpose: str, wait: bool = False, keep_paused: bool = False, cool: bool = True) -> Iterator[None]:
+    """`purpose` starts with a reason the site knows (bench, evals or serve) and names the config: "bench http m/c"."""
     was_active = False
     try:
         with gpu_lock(purpose, wait=wait):
@@ -232,7 +216,8 @@ def exclusive_gpu(purpose: str, wait: bool = False, keep_paused: bool = False, c
                 print("pausing hosted model…", file=sys.stderr)
                 stop_hosted()
                 # Before the idle and cool-down waits, so the report never lands inside a measured window.
-                _report_pause(True, purpose)
+                kind, *words = purpose.split()
+                _tell_site(True, kind, next((w for w in words if "/" in w), None))
             wait_gpu_idle()
             if cool:
                 wait_cool()
@@ -246,5 +231,5 @@ def exclusive_gpu(purpose: str, wait: bool = False, keep_paused: bool = False, c
                 print("resuming hosted model…", file=sys.stderr)
                 report_starting()
             else:
-                _report_pause(False)
-        PAUSED_BY.unlink(missing_ok=True)
+                _tell_site(False)
+            PAUSED_BY.unlink(missing_ok=True)

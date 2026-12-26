@@ -1,9 +1,11 @@
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from enum import Enum
 from pathlib import Path
 
@@ -53,10 +55,21 @@ def _check_power() -> None:
         _fail(str(e))
 
 
+def _as_ctrl_c(signum: int, frame: object) -> None:
+    signal.signal(signum, signal.SIG_IGN)  # a closing terminal can send SIGHUP twice, and once is enough
+    raise KeyboardInterrupt
+
+
 @app.callback()
 def _startup(ctx: typer.Context) -> None:
-    if ctx.invoked_subcommand != "tbench":  # looking at the queue must never try the GPU lock it is about to take
-        hosted.recover_paused_hosted()
+    if ctx.invoked_subcommand == "tbench":  # has its own signals, and must not try the GPU lock it is about to take
+        return
+    # A model server runs in its own process group, so it outlives a lab that dies without stopping it, and chat could
+    # not start again beside it.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) is signal.SIG_DFL:  # under `nohup` a closed terminal is ignored on purpose
+            signal.signal(sig, _as_ctrl_c)
+    hosted.recover_paused_hosted()
 
 
 def _refuse_in_lab_mode() -> None:
@@ -99,6 +112,15 @@ def mode_cmd(
 
 
 # -- gpu ---------------------------------------------------------------------
+def _run_on_gpu(argv: list[str], purpose: str, wait: bool) -> int:
+    """Run a command with the GPU to itself. Nothing of its process group is left when chat comes back."""
+    from lab.engines.process import ServerProcess
+
+    with suppress(KeyboardInterrupt), hosted.exclusive_gpu(purpose, wait=wait, cool=False), ServerProcess(argv) as process:
+        return process.wait()
+    return 130
+
+
 @gpu_app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def gpu_run(
     ctx: typer.Context,
@@ -109,32 +131,16 @@ def gpu_run(
 
     Usage: lab gpu run --label x/y -- COMMAND ARGS... Ctrl-C or SIGTERM stops the command's whole group.
     """
-    import signal
-
-    from lab.engines.process import ServerProcess
-
     if not ctx.args:
         _fail("usage: lab gpu run [--label x/y] -- <command> [args...]")
     _check_power()
-
-    def _interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, _interrupt)
-    rc = 130
-    with hosted.exclusive_gpu(f"serve {label}", wait=wait, cool=False):
-        server = ServerProcess(list(ctx.args))
-        try:
-            rc = server.wait()
-        except KeyboardInterrupt:
-            server.stop()
-    raise typer.Exit(rc)
+    raise typer.Exit(_run_on_gpu(ctx.args, f"serve {label}", wait))
 
 
 # -- doctor ------------------------------------------------------------------
 @app.command()
 def doctor() -> None:
-    """Check GPU, lock, hosted model, vLLM checkout and disk."""
+    """Check GPU, lock, hosted model, each model's checkout and weights, and disk."""
     import shutil
 
     from lab.snapshot import hardware_snapshot
@@ -157,8 +163,22 @@ def doctor() -> None:
     state = hosted.hosted_state()
     line(True, "hosted", f"{'active' if hosted.hosted_active() else 'inactive'}; promoted={state['ref'] if state else None}")
     models = catalog.list_models()
-    if models:
-        _doctor_vllm(line, models)
+    refs = [(m, c) for m in models for c in catalog.list_configs(m.slug)]
+    _doctor_vllm(line, [(m, c) for m, c in refs if not isinstance(c.params, ScriptParams)])
+    for m, c in refs:
+        if isinstance(c.params, ScriptParams):
+            _doctor_script(line, m, c)
+    for m in models:
+        weights = catalog.resolve_model_path(m)
+        line(weights.is_dir(), "weights", f"{m.slug}: {weights}")
+    # The first boot of a config JIT-compiles flashinfer kernels, so a toolkit the compiler can't use only
+    # shows up as a failed promote 20 minutes later.
+    header = paths.CUDA_HOME / "include/cuda_runtime.h"
+    line(header.is_file() and (paths.CUDA_HOME / "bin/nvcc").is_file(), "cuda toolkit",
+         f"{paths.CUDA_HOME}{'' if header.is_file() else ' — no include/cuda_runtime.h, flashinfer JIT would fail'}")
+    memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
+    events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
+    line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
     models_on_nvme = paths.MODELS == Path("/mnt/models")
     paths.MODELS.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(paths.MODELS).free / 2**30
@@ -175,30 +195,22 @@ def doctor() -> None:
     raise typer.Exit(0 if ok else 1)
 
 
-def _doctor_vllm(line, models: list[ModelSpec]) -> None:
+def _doctor_vllm(line, configs: list[tuple[ModelSpec, ConfigSpec]]) -> None:
     from lab.engines.vllm import Vllm, checkout_for
 
-    configs = []
-    for m in models:
-        for c in catalog.list_configs(m.slug):
-            if isinstance(c.params, ScriptParams):
-                _doctor_script(line, m, c)
-            else:
-                configs.append((m, c))
-    pins = sorted({c.params.launcher_commit for _, c in configs})
     # Each pinned commit runs from its own checkout (checkout_for): the hosted stack's, and any per-commit one.
-    for pin in pins or [""]:
-        eng = Vllm(root=checkout_for(pin) if pin else None)
+    for pin in sorted({c.params.launcher_commit for _, c in configs}):
+        eng = Vllm(root=checkout_for(pin))
         try:
             b = eng.build_info()
         except Exception as e:  # noqa: BLE001
             line(False, "vllm", f"{eng.root}: {e}")
             continue
         x = b.extra
-        head = x.get("launcher_commit") or ""
-        pinned = bool(pin) and head == pin
+        head = x["launcher_commit"] or ""
+        pinned = head == pin
         line(bool(b.version) and pinned and not x["dirty"] and not x["patches_missing"], "vllm",
-             f"{eng.root.name}: {b.version} at {head[:9]} ({'pinned' if pinned else 'NOT the pinned ' + (pin[:9] or 'commit')}) "
+             f"{eng.root.name}: {b.version} at {head[:9]} ({'pinned' if pinned else 'NOT the pinned ' + pin[:9]}) "
              f"from {x['launcher_repo']}, {x['patches_applied']} patches"
              f"{', missing ' + ', '.join(x['patches_missing']) if x['patches_missing'] else ''}"
              f"{', DIRTY tree' if x['dirty'] else ''}; torch {x.get('torch')}")
@@ -206,17 +218,6 @@ def _doctor_vllm(line, models: list[ModelSpec]) -> None:
             if c.params.launcher_commit == pin and isinstance(c.params, VllmParams) and c.params.draft:
                 line((eng.root / c.params.draft).is_dir(), "vllm draft", f"{m.slug}/{c.slug}: {eng.root.name}/{c.params.draft}")
         line(not (eng.root / "api_key.txt").exists(), "vllm api key", f"{eng.root.name}: none (the lab never sends one)")
-    for m in models:
-        weights = catalog.resolve_model_path(m)
-        line(weights.is_dir(), "vllm weights", f"{m.slug}: {weights}")
-    # The first boot of a config JIT-compiles flashinfer kernels, so a toolkit the compiler can't use only
-    # shows up as a failed promote 20 minutes later.
-    header = paths.CUDA_HOME / "include/cuda_runtime.h"
-    line(header.is_file() and (paths.CUDA_HOME / "bin/nvcc").is_file(), "cuda toolkit",
-         f"{paths.CUDA_HOME}{'' if header.is_file() else ' — no include/cuda_runtime.h, flashinfer JIT would fail'}")
-    memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
-    events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
-    line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
 
 
 def _doctor_script(line, model: ModelSpec, cfg: ConfigSpec) -> None:
@@ -240,7 +241,7 @@ def model_ls() -> None:
 # -- configs -----------------------------------------------------------------
 def _set_dotted(data: dict, key: str, value: str) -> None:
     parts = key.split(".")
-    if parts[0] not in ("params", "eval_overrides", "name", "notes"):
+    if parts[0] not in ("params", "name", "notes"):
         parts = ["params", *parts]
     cur = data
     for p in parts[:-1]:
@@ -292,14 +293,7 @@ def serve(
     argv = get_engine(model.engine, cfg).server_argv(model, cfg, host=host, port=port)
     typer.echo(shlex.join(argv))
     _check_power()
-    from lab.engines.process import ServerProcess
-
-    with hosted.exclusive_gpu(f"serve {ref}", wait=wait, cool=False):
-        server = ServerProcess(argv)
-        try:
-            server.wait()
-        except KeyboardInterrupt:
-            server.stop()
+    _run_on_gpu(argv, f"serve {ref}", wait)
 
 
 @app.command()
@@ -504,12 +498,11 @@ def _install_unit() -> None:
     subprocess.run(["systemctl", "--user", "enable", hosted.UNIT], check=True, capture_output=True)
 
 
-def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
+def _rollback_promote(ref: str, previous: dict[Path, str], timeout_s: float) -> None:
     """`ref` never became healthy: end the unit's restart loop and bring back the model hosted before it."""
     hosted.stop_hosted()
     logs = f"journalctl --user -u {hosted.UNIT} -n 50"
-    prev = json.loads(previous.get(paths.HOSTED_JSON, "{}"))
-    prev_ref = prev.get("ref")
+    prev_ref = json.loads(previous.get(paths.HOSTED_JSON, "{}")).get("ref")
     if not prev_ref or prev_ref == ref:
         _fail(f"{ref} failed to become healthy and there is no previous model to roll back to; the hosted model is stopped. See: {logs}")
     for p, text in previous.items():
@@ -517,7 +510,7 @@ def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
     if paths.HOSTED_SH in previous:
         paths.HOSTED_SH.chmod(0o755)
     hosted.report_starting(prev_ref)
-    healthy = hosted.start_hosted(wait_health=True, timeout_s=get_engine(prev.get("engine", "vllm")).boot_timeout_s)
+    healthy = hosted.start_hosted(timeout_s=timeout_s)
     _fail(f"{ref} failed to become healthy (see: {logs}); rolled back to {prev_ref}, "
           f"which is {'healthy again' if healthy else 'NOT healthy either'}")
 
@@ -543,8 +536,8 @@ def promote(ref: str) -> None:
         hosted.wait_gpu_idle()
     typer.echo(f"starting {ref} on 127.0.0.1:{HOSTED_PORT} (allowing {engine.boot_timeout_s / 60:.0f} min to boot)…")
     hosted.report_starting(ref)
-    if not hosted.start_hosted(wait_health=True, timeout_s=engine.boot_timeout_s):
-        _rollback_promote(ref, previous)
+    if not hosted.start_hosted(timeout_s=engine.boot_timeout_s):
+        _rollback_promote(ref, previous, engine.boot_timeout_s)
     typer.echo("healthy")
     try:
         from lab.publish import put_hosted, put_pause

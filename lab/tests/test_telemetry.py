@@ -78,7 +78,7 @@ def test_a_short_run_keeps_its_samples_as_before(nvml):
         time.sleep(0.1)
     assert len(tel.samples) > 2 and "energy_j" not in tel.samples[0]
     assert tel.summary()["power_max_w"] == max(s["power_w"] for s in tel.samples)
-    assert tel.downsampled(0)
+    assert len(tel.downsampled()) == 1, "one a second"
 
 
 def test_a_bad_reading_costs_one_sample_not_the_rest_of_the_run(nvml):

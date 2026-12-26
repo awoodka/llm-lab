@@ -6,7 +6,6 @@ behind them read dozens of variables from it, API keys included.
 """
 
 import shlex
-import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -16,7 +15,7 @@ import httpx
 
 from lab import catalog, paths
 from lab.catalog import ConfigSpec, ModelSpec, ScriptParams
-from lab.engines.base import SHARED_SAMPLING_FIELDS, ServerDialect, Warmup
+from lab.engines.base import SHARED_SAMPLING_FIELDS, ServerDialect, Warmup, git
 from lab.engines.vllm import CheckoutMismatch, VllmDialect
 from lab.schema import EngineBuild
 
@@ -82,11 +81,6 @@ class LlamaCppDialect:
             "chat_template_caps": d["chat_template_caps"],
         }
 
-    def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
-        if parallel > 1:
-            raise ValueError("this config serves one request at a time")
-        return cfg, {}
-
 
 class Script:
     """The launch, the same for both servers. A subclass says how its server is named, spoken to and versioned."""
@@ -112,13 +106,9 @@ class Script:
 
     def check_checkout(self) -> None:
         """Refuse to launch anything but the pinned commit, unchanged and installed."""
-
-        def git(*args: str) -> str:
-            return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True).stdout.strip()
-
-        if (head := git("rev-parse", "HEAD")) != self.p.commit:
+        if (head := git(self.root, "rev-parse", "HEAD")) != self.p.commit:
             raise CheckoutMismatch(f"{self.root} is at {head[:12] or 'no commit'}, but the config pins {self.p.repo} {self.p.commit[:12]}")
-        if git("status", "--porcelain", "--untracked-files=no"):
+        if git(self.root, "status", "--porcelain", "--untracked-files=no"):
             raise CheckoutMismatch(f"{self.root} has local changes")
         if not self.stamp.is_file():
             raise CheckoutMismatch(f"{self.stamp} is missing: {self.p.repo}'s installer has not finished")
@@ -141,9 +131,6 @@ class Script:
     def display_command(self, model: ModelSpec, cfg: ConfigSpec) -> str:
         env = self._env(catalog.resolve_model_path(model).name, 8080)
         return shlex.join([*(f"{k}={v}" for k, v in env.items()), *self._command(model, cfg, "127.0.0.1")])
-
-    def render_files(self, model: ModelSpec, cfg: ConfigSpec) -> dict[str, str]:
-        return {}
 
     def build_info(self) -> EngineBuild:
         return EngineBuild(engine=self.name, version=self.version(), commit_sha=self.p.commit[:9], extra={
@@ -179,8 +166,7 @@ class LlamaCppScript(Script):
 
     def version(self) -> str | None:
         """The llama.cpp commit the project patched: the stamp is at the top of that clone."""
-        out = subprocess.run(["git", "-C", str(self.stamp.parent), "rev-parse", "--short=9", "HEAD"], capture_output=True, text=True)
-        return out.stdout.strip() or None
+        return git(self.stamp.parent, "rev-parse", "--short=9", "HEAD") or None
 
 
 SCRIPT_ENGINES: dict[str, type[Script]] = {e.name: e for e in (VllmScript, LlamaCppScript)}

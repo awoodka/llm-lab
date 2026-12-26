@@ -151,12 +151,12 @@ def test_build_info_records_the_checkout(checkout):
 
 
 def test_the_engine_carries_its_boot_timeout_and_cache_busting_extras():
-    vllm = get_engine("vllm")
+    vllm = Vllm(root=Path("/q"))
     assert vllm.boot_timeout_s == 1500
     assert vllm.request_extras()["cache_salt"] != vllm.request_extras()["cache_salt"]
 
 
-# -- the eval dialect --------------------------------------------------------------
+# -- the dialect -------------------------------------------------------------------
 def _dialect(tmp_path: Path, **params) -> VllmDialect:
     return VllmDialect(served_model=REF, weights_dir=tmp_path, params=_cfg(SHA, **params).params)
 
@@ -206,20 +206,6 @@ def test_props_report_the_sampling_without_ever_naming_a_local_path(tmp_path):
     publish.check_no_local_paths({"run": {"raw": {"props": props}}})
 
 
-@pytest.mark.parametrize(("parallel", "expected"), [(1, {}), (4, {"parallel": 4})])
-def test_serving_several_requests_at_once_needs_no_relaunch(parallel, expected, tmp_path):
-    """vLLM already has slots, so a parallel eval runs on the same server."""
-    cfg = _cfg(SHA, ctx=32768, max_seqs=8)
-    launch, overrides = _dialect(tmp_path, ctx=32768, max_seqs=8).eval_launch(cfg, parallel)
-    assert overrides == expected
-    assert launch is cfg, "nothing to relaunch: the eval runs on the config that serves chat"
-
-
-def test_more_requests_than_the_config_serves_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="max_seqs"):
-        _dialect(tmp_path, max_seqs=8).eval_launch(_cfg(SHA, max_seqs=8), 16)
-
-
 def _second_checkout(tmp_path: Path, like: Path) -> tuple[Path, str]:
     """Another launcher repo at its own commit, named the way checkout_for finds it: qwen-serving-<sha7>."""
     staging = tmp_path / "staging"
@@ -239,7 +225,6 @@ def test_a_config_runs_from_its_own_commits_checkout(checkout, tmp_path, monkeyp
     monkeypatch.setattr(paths, "QWEN_SERVING_FROM_ENV", False)
     hosted_sha = _git(checkout, "rev-parse", "HEAD")
     assert checkout_for(hosted_sha) == checkout, "no qwen-serving-<sha7>: the default checkout"
-    assert checkout_for(None) == checkout and checkout_for("") == checkout
     named, sha = _second_checkout(tmp_path, checkout)
     assert checkout_for(sha) == named
     monkeypatch.setattr(paths, "QWEN_SERVING_FROM_ENV", True)

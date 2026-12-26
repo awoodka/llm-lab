@@ -25,7 +25,7 @@ import httpx
 
 from lab import catalog, paths
 from lab.catalog import Adapter, ConfigSpec, ModelSpec, ScriptParams, ServeParams, VllmParams
-from lab.engines.base import SHARED_SAMPLING_FIELDS, Warmup
+from lab.engines.base import SHARED_SAMPLING_FIELDS, Warmup, git
 from lab.schema import EngineBuild
 
 #: Native in vLLM 0.28.0; the launcher repo keeps it in the series for older installs.
@@ -136,30 +136,21 @@ class VllmDialect:
         charged for a prefill another task already paid for, and a retry would inherit its own first try."""
         return {"cache_salt": hashlib.sha256(scope.encode()).hexdigest()[:32]}
 
-    def _chat(self, client: httpx.Client, upstream: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = client.post(f"{upstream}/v1/chat/completions", json={"model": self.served_model, **body,
-                                                                 "cache_salt": uuid.uuid4().hex})
-        r.raise_for_status()
-        return r.json()
-
     def warmup(self, client: httpx.Client, upstream: str, model_id: str) -> Warmup:
-        """Pay the first request's one-off costs."""
         started = time.monotonic()
-        self._chat(client, upstream, {"messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 32})
+        client.post(f"{upstream}/v1/chat/completions", json={
+            "model": self.served_model, "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 32,
+            "cache_salt": uuid.uuid4().hex,
+        }).raise_for_status()
         return Warmup(seconds=round(time.monotonic() - started, 2), replies=1)
 
     def _generation_config(self) -> dict[str, Any]:
         """What vLLM will actually sample with: the model's generation config, then the launch's overrides."""
-        try:
-            gen = json.loads((self.weights_dir / "generation_config.json").read_text())
-        except (OSError, json.JSONDecodeError):
-            gen = {}
+        path = self.weights_dir / "generation_config.json"
+        gen = json.loads(path.read_text()) if path.is_file() else {}
         args = self.params.extra_args
         if "--override-generation-config" in args:
-            try:
-                gen.update(json.loads(args[args.index("--override-generation-config") + 1]))
-            except (IndexError, json.JSONDecodeError):
-                pass
+            gen.update(json.loads(args[args.index("--override-generation-config") + 1]))
         return {k: gen[k] for k in GENERATION_KEYS if k in gen}
 
     def props(self, client: httpx.Client, upstream: str) -> dict[str, Any]:
@@ -179,24 +170,13 @@ class VllmDialect:
             "n_ctx": card.get("max_model_len"),
             "served_model": card.get("id"),
             "total_slots": self.params.max_seqs,
-            "build_info": f"vllm {self.build.version}" + (f" ({self.build.commit_sha})" if self.build and self.build.commit_sha else "")
+            "build_info": f"vllm {self.build.version}" + (f" ({self.build.commit_sha})" if self.build.commit_sha else "")
             if self.build else None,
             "chat_template_caps": {"supports_tools": tools, "supports_tool_calls": tools},
         }
 
-    def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
-        """Nothing to relaunch: the context is per request and the slots are already there.
 
-        That is the point — a parallel eval measures exactly the config that serves chat.
-        """
-        seats = cfg.params.max_seqs
-        if parallel > seats:
-            raise ValueError(f"--parallel {parallel} wants more than this config's {seats} slots (max_seqs); "
-                             "serving more would be a different config from the one that serves chat")
-        return cfg, {"parallel": parallel} if parallel > 1 else {}
-
-
-def checkout_for(commit: str | None) -> Path:
+def checkout_for(commit: str) -> Path:
     """The launcher checkout a config's pinned commit runs from.
 
     ~/qwen-serving-<commit[:7]> when that directory exists and is not what ~/qwen-serving already points at,
@@ -205,7 +185,7 @@ def checkout_for(commit: str | None) -> Path:
     wrong directory fails loudly instead of launching other code.
     """
     base = paths.QWEN_SERVING
-    if paths.QWEN_SERVING_FROM_ENV or not commit:
+    if paths.QWEN_SERVING_FROM_ENV:
         return base
     named = base.parent / f"{base.name}-{commit[:7]}"
     if named.is_dir() and not (base.exists() and named.resolve() == base.resolve()):
@@ -217,16 +197,13 @@ class Vllm:
     name = "vllm"
     boot_timeout_s = 1500
 
-    def __init__(self, root: Path | None = None):
-        self.root = root or paths.QWEN_SERVING
+    def __init__(self, root: Path):
+        self.root = root
 
     # -- checkout ----------------------------------------------------------------
-    def _git(self, *args: str) -> str:
-        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True).stdout.strip()
-
     def check_checkout(self, p: VllmParams | ServeParams) -> None:
         """Refuse to launch anything but the pinned commit, or a checkout that would demand an API key."""
-        head = self._git("rev-parse", "HEAD")
+        head = git(self.root, "rev-parse", "HEAD")
         if head != p.launcher_commit:
             raise CheckoutMismatch(
                 f"{self.root} is at {head[:12] or 'no commit'}, but the config pins {p.launcher_commit[:12]}: "
@@ -298,31 +275,13 @@ class Vllm:
         env = self.launch_env(model, cfg, host="127.0.0.1", port=8080, weights=model.source.path or model.slug, draft=p.draft)
         return shlex.join([*(f"{k}={v}" for k, v in env.items()), p.launcher])
 
-    def render_files(self, model: ModelSpec, cfg: ConfigSpec) -> dict[str, str]:
-        return {}
-
     def request_extras(self) -> dict:
         return {"cache_salt": uuid.uuid4().hex}
 
     server_log_name = "vllm-server.log"
 
     def dialect(self, model: ModelSpec, cfg: ConfigSpec) -> VllmDialect:
-        p = cfg.params
-        build = None
-        try:
-            build = self.build_info()
-        except Exception:  # noqa: BLE001 - provenance only; a run must not fail because git is unhappy
-            pass
-        return VllmDialect(served_model=f"{model.slug}/{cfg.slug}",
-                           weights_dir=catalog.resolve_model_path(model), params=p, build=build)
-
-    @staticmethod
-    def served_model(base_url: str) -> dict:
-        """The one model the server lists: its id and max_model_len."""
-        data = httpx.get(f"{base_url}/v1/models", timeout=10).raise_for_status().json()["data"]
-        if len(data) != 1:
-            raise RuntimeError(f"expected one served model, got {[m.get('id') for m in data]}")
-        return data[0]
+        return VllmDialect(f"{model.slug}/{cfg.slug}", catalog.resolve_model_path(model), cfg.params, self.build_info())
 
     # -- identity ----------------------------------------------------------------
     def _site_packages(self) -> Path:
@@ -357,7 +316,7 @@ class Vllm:
 
     def launcher_repo(self) -> str:
         """owner/name of the checkout's GitHub origin, so a run from a fork records the fork."""
-        m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", self._git("remote", "get-url", "origin"))
+        m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", git(self.root, "remote", "get-url", "origin"))
         return m.group(1) if m else "syv-ai/qwen38-27b-rtx3090"
 
     def build_info(self) -> EngineBuild:
@@ -367,8 +326,8 @@ class Vllm:
         applied, missing = self.patch_status()
         extra: dict = {
             "launcher_repo": self.launcher_repo(),
-            "launcher_commit": self._git("rev-parse", "HEAD") or None,
-            "dirty": bool(self._git("status", "--porcelain", "--untracked-files=no")),
+            "launcher_commit": git(self.root, "rev-parse", "HEAD") or None,
+            "dirty": bool(git(self.root, "status", "--porcelain", "--untracked-files=no")),
             "patch_series_sha256": hashlib.sha256((self.root / "patches/series").read_bytes()).hexdigest(),
             "patches_applied": applied,
             "patches_missing": missing,
@@ -383,5 +342,5 @@ class Vllm:
                 extra["cuda_toolkit"] = m.group(1)
         except FileNotFoundError:
             pass
-        return EngineBuild(engine=self.name, version=versions.get("vllm"), commit_sha=self._git("rev-parse", "--short=9", "HEAD") or None,
-                           build_flags=None, extra=extra)
+        return EngineBuild(engine=self.name, version=versions.get("vllm"), commit_sha=git(self.root, "rev-parse", "--short=9", "HEAD") or None,
+                           extra=extra)
