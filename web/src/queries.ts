@@ -111,10 +111,11 @@ function toRun(db: Db, { telemetry_json, raw_json, ...r }: Row): Run {
   } as Run;
 }
 
-/** Latest run of a kind and tier, preferring non-throttled runs. */
+/** Latest run of a kind and tier. Throttling skews a speed run, so an unthrottled one goes first there; coding and LiveBench runs count either way. */
 function latestRun(db: Db, configId: number, kind: Run['kind'], tier: string | null): Run | null {
+  const order = kind === 'speed' ? 'r.throttled, r.started_at DESC' : 'r.started_at DESC';
   const r = db
-    .prepare(`${RUN_SQL} WHERE r.config_id = ? AND r.kind = ? AND r.tier IS ? ORDER BY r.throttled ASC, r.started_at DESC LIMIT 1`)
+    .prepare(`${RUN_SQL} WHERE r.config_id = ? AND r.kind = ? AND r.tier IS ? ORDER BY ${order} LIMIT 1`)
     .get(configId, kind, tier);
   return r ? toRun(db, r) : null;
 }

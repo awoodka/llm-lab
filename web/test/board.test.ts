@@ -45,6 +45,12 @@ test('only tasks that every model was graded on count, and only runs of the same
   assert.equal(site().board(), null);
 });
 
+test('a newer coding run counts even when it throttled and the older one did not', () => {
+  const older = { ...codingBundle('a', upTo(10), { startedAt: '2026-01-01T00:00:00Z' }), bundle_sha: 'older' };
+  older.run = { ...older.run, id: '99999999-1111-4222-8333-444444444444', throttled: false };
+  assert.equal(site(older, codingBundle('a', upTo(38))).board()!.standings[0].solved, 38);
+});
+
 test('the benchmarks page leads with the verdict and shows where the models differ', async () => {
   const { page } = site(codingBundle('a', upTo(38)), codingBundle('b', upTo(20)));
   const { html } = await page('/benchmarks');

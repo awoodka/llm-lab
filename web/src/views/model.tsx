@@ -61,11 +61,6 @@ export const ModelPage = (props: {
 
       {cfg.chat && <ChatBenchmark model={model} chat={cfg.chat} ch={ch} models={models} />}
 
-      <section>
-        <h2>Quality</h2>
-        <p class="muted">Not measured yet: perplexity and KL-divergence against a reference quant.</p>
-      </section>
-
       {cfg.liveBench.length > 0 && (
         <section>
           <h2>LiveBench</h2>
@@ -204,7 +199,7 @@ const ChatBenchmark = ({ model, chat, ch, models }: { model: ModelView; chat: Ru
       </div>
       <p class="muted small">
         Load time {ch.load ? `${num(ch.load.value, 0)} s` : DASH} · Peak VRAM {ch.vram ? `${num(ch.vram.value / 1024, 1)} GB` : DASH}
-        {ch.vram ? ' (preallocated: vLLM reserves its KV-cache pool at startup)' : ''} · Peak RAM{' '}
+        {ch.vram ? ' (preallocated: the server reserves its KV cache at startup)' : ''} · Peak RAM{' '}
         {ch.ram ? `${num(ch.ram.value / 1024, 1)} GB` : DASH} · <a href={`/runs/${chat.id}`}>Run of {date(chat.started_at)}</a>
       </p>
       {sameBase.length > 1 && (

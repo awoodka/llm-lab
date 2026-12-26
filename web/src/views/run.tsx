@@ -5,7 +5,7 @@ import { Chart, Layout, telemetryChart } from './layout.tsx';
 
 /** Everything that was published about one run. */
 export const RunPage = ({ run }: { run: Run }) => (
-  <Layout title={`Run ${run.id.slice(0, 8)}`} tab="benchmarks" path={`/runs/${run.id}`} description={`Raw published record of a ${run.kind} run of ${run.model_name} (${run.config_name}).`} charts={run.attempts.length > 0}>
+  <Layout title={`Run ${run.id.slice(0, 8)}`} tab="benchmarks" path={`/runs/${run.id}`} description={`Raw published record of one ${runKind(run)} run: ${run.model_name}, ${run.config_name}.`} charts={run.attempts.length > 0}>
     <p class="crumb"><a href={modelUrl(run.model_slug, run.config_slug)}>← {run.model_name} · {run.config_name}</a></p>
     <h1>Run {run.id.slice(0, 8)}</h1>
     <div class="table-wrap">
