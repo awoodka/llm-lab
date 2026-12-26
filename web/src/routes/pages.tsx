@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import type { Db } from '../db.ts';
-import { board, contenders, tasksText, verdict, type Board, type Standing } from '../board.ts';
+import { board, tasksText, verdict, type Board, type Standing } from '../board.ts';
 import { CODING_TIER } from '../contract.ts';
 import { DASH, date, depthLabel, engineLabel, gb, methodLabel, num } from '../format.ts';
 import {
@@ -72,7 +72,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const lead = summary.fastestChat;
 
     // The coding ranking leads once there is one; until then the speed tiles stand.
-    const coding = board(contenders(models));
+    const coding = board(models);
 
     return c.html(
       <Layout title="Local Inference · open-weight LLMs on one RTX 3090" tab="home" path="/" footer={<HardwareFooter {...getHardware(db)} />}>
@@ -142,7 +142,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const bases = [...new Map(models.map((m) => [m.base.slug, m.base.name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
     const matches = (m: ModelView) => (!q.engine || m.engine === q.engine) && (!q.arch || m.base.arch === q.arch) && (!q.base || m.base.slug === q.base);
 
-    const coding = board(contenders(models));
+    const coding = board(models);
     // Coding is the default view, but an empty table helps nobody: fall back until it has rows.
     const tab = q.view === 'speed' || (q.view !== 'coding' && !coding) ? 'speed' : 'coding';
 
@@ -291,7 +291,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const model = getModel(db, c.req.param('slug'));
     if (!model) return c.notFound();
     const models = getModels(db);
-    const coding = board(contenders(models));
+    const coding = board(models);
     const best = coding?.standings.find((s) => s.m.id === model.id);
     const cfg = model.configs.find((x) => x.slug === (c.req.query('c') ?? best?.cfg.slug)) ?? bestConfig(model);
     if (!cfg) return c.notFound();

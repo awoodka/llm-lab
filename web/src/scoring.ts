@@ -1,8 +1,4 @@
-/**
- * Capability scoring: how many tasks a model solves, and whether one model's lead over another is more than luck.
- *
- * Pure functions only, so they can be unit-tested against the plan's vectors.
- */
+/** Whether one model's lead over another is more than luck, and how far a score could move with other tasks. */
 
 /** 95% over the three pairs that three models make. Same as CONFIDENCE in lab/src/lab/tbench/report.py. */
 const PAIR_CONFIDENCE = 0.983;
@@ -28,7 +24,6 @@ function resampledTotals(perTask: number[]): [total: number, chance: number][] {
 
 /** Whether `a` is clearly better than `b`: both hold the share of rounds that solved each task, in the same task order. */
 export function beats(a: number[], b: number[]): boolean {
-  if (a.length === 0) return false;
   const notAhead = resampledTotals(a.map((x, i) => x - b[i])).reduce((sum, [total, chance]) => (total <= 0 ? sum + chance : sum), 0);
   return notAhead < (1 - PAIR_CONFIDENCE) / 2;
 }
@@ -38,7 +33,7 @@ export function likelyRange(perTask: number[]): { lo: number; hi: number } {
   const totals = resampledTotals(perTask);
   const quantile = (q: number) => {
     let sum = 0;
-    return (totals.find(([, chance]) => (sum += chance) >= q) ?? totals[totals.length - 1])[0];
+    return totals.find(([, chance]) => (sum += chance) >= q)![0];
   };
   return { lo: quantile(0.025), hi: quantile(0.975) };
 }
