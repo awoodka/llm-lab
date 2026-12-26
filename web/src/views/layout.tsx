@@ -7,6 +7,8 @@ export type ChartSpec = {
   type: 'bar-h' | 'line' | 'scatter';
   unit: string;
   xLabel?: string;
+  /** Unit of a line chart's x value in its tooltip. Seconds when left out. */
+  xUnit?: string;
   yLabel?: string;
   categories?: string[];
   links?: (string | null)[];
@@ -22,7 +24,7 @@ export type ChartSpec = {
 export type Tab = 'home' | 'benchmarks';
 
 const DEFAULT_DESCRIPTION =
-  'Open-weight language models ranked on a single RTX 3090 on capability benchmarks, with the speed behind the ranking: chat generation speed, VRAM and tokens per joule.';
+  'Open-weight language models on a single RTX 3090, ranked by the coding tasks they solve, with chat generation speed, VRAM and tokens per joule measured separately.';
 
 /** Page shell: header nav, Open Graph tags, and the chart scripts only on pages that draw charts. */
 export const Layout = (props: {

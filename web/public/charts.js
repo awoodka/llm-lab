@@ -74,7 +74,7 @@
         },
         title(items) {
           if (spec.type === 'scatter') return `${fmt(items[0].parsed.x)} ${spec.xLabel ?? ''}`;
-          if (spec.type === 'line' && !spec.categories) return `${fmt(items[0].parsed.x)} s`;
+          if (spec.type === 'line' && !spec.categories) return `${fmt(items[0].parsed.x)} ${spec.xUnit ?? 's'}`;
           return items[0].label;
         },
       },

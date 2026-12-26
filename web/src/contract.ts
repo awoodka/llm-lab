@@ -1,9 +1,10 @@
 // Mirror of lab/src/lab/schema.py (RunBundle). Bump SCHEMA_VERSION on both sides together.
 import { z } from 'zod';
 
-export const SCHEMA_VERSION = 2;
-/** v1 lab versions publish speed runs; evals runs must be v2. */
-export const ACCEPTED_SCHEMA_VERSIONS = [1, 2] as const;
+export const SCHEMA_VERSION = 3;
+
+/** The tier of a Terminal-Bench run. */
+export const CODING_TIER = 'terminal-bench';
 
 const num = z.number();
 const optNum = z.number().nullish();
@@ -23,7 +24,7 @@ export const ModelInfo = z.object({
   slug: z.string(),
   name: z.string(),
   base: z.string(),
-  engine: z.enum(['vllm']),
+  engine: z.enum(['vllm', 'llama.cpp']),
   format: z.string(),
   quant: z.string(),
   bpw: optNum,
@@ -109,6 +110,29 @@ export const EvalResult = z.object({
   attempts_per_task: z.number().int().nullish(),
 });
 
+/** One graded try at one Terminal-Bench task. */
+export const TaskAttempt = z.object({
+  task: z.string(),
+  category: z.string(),
+  difficulty: z.string(),
+  round: z.number().int().positive(),
+  passed: z.boolean(),
+  timed_out: z.boolean(),
+  /** An exception's class name, when something other than time ended the try. */
+  error: optStr,
+  work_s: num,
+  grade_s: num,
+  turns: z.number().int().nullish(),
+  summaries: z.number().int().nullish(),
+  gpu_j: optNum,
+  prompt_tokens: z.number().int(),
+  cached_tokens: z.number().int().nullish(),
+  completion_tokens: z.number().int(),
+  reasoning_tokens: z.number().int().nullish(),
+  request_s: num,
+  cap_hits: z.number().int().default(0),
+});
+
 export const RunRecord = z.object({
   id: z.string().uuid(),
   kind: z.enum(['speed', 'quality', 'evals']),
@@ -127,8 +151,8 @@ export const RunRecord = z.object({
 });
 
 export const IngestBody = z.object({
-  /** v1 lab versions still publish speed runs; evals runs are v2 (see the refinement below). */
-  schema_version: z.union([z.literal(1), z.literal(2)]),
+  /** Older lab versions still publish: v1 speed runs, v2 LiveBench runs. Terminal-Bench is v3 (see the refinement below). */
+  schema_version: z.union([z.literal(1), z.literal(2), z.literal(SCHEMA_VERSION)]),
   bundle_sha: z.string(),
   base_model: BaseModelInfo,
   model: ModelInfo,
@@ -139,13 +163,17 @@ export const IngestBody = z.object({
   metrics: z.array(Metric),
   quality_ref: QualityRef.nullish(),
   eval_results: z.array(EvalResult).default([]),
+  attempts: z.array(TaskAttempt).default([]),
 }).superRefine((b, ctx) => {
   if (b.run.kind !== 'evals') return;
   if (b.schema_version < 2) {
     ctx.addIssue({ code: 'custom', path: ['schema_version'], message: 'evals runs require schema_version 2' });
   }
-  if (b.run.tier !== 'quick' && b.run.tier !== 'deep') {
-    ctx.addIssue({ code: 'custom', path: ['run', 'tier'], message: "evals runs need tier 'quick' or 'deep'" });
+  if (!['quick', 'deep', CODING_TIER].includes(b.run.tier ?? '')) {
+    ctx.addIssue({ code: 'custom', path: ['run', 'tier'], message: `evals runs need tier 'quick', 'deep' or '${CODING_TIER}'` });
+  }
+  if ((b.run.tier === CODING_TIER) !== b.attempts.length > 0) {
+    ctx.addIssue({ code: 'custom', path: ['attempts'], message: `a '${CODING_TIER}' run carries its attempts, and no other run does` });
   }
 });
 

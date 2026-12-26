@@ -126,6 +126,30 @@ CREATE TABLE IF NOT EXISTS eval_results (
   PRIMARY KEY (run_id, task, metric, filter)
 );
 
+-- One graded try at one Terminal-Bench task. The ranking is worked out from these.
+CREATE TABLE IF NOT EXISTS attempts (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  task TEXT NOT NULL,
+  round INTEGER NOT NULL,
+  category TEXT NOT NULL,
+  difficulty TEXT NOT NULL,
+  passed INTEGER NOT NULL,
+  timed_out INTEGER NOT NULL,
+  error TEXT,
+  work_s REAL NOT NULL,
+  grade_s REAL NOT NULL,
+  turns INTEGER,
+  summaries INTEGER,
+  gpu_j REAL,
+  prompt_tokens INTEGER NOT NULL,
+  cached_tokens INTEGER,
+  completion_tokens INTEGER NOT NULL,
+  reasoning_tokens INTEGER,
+  request_s REAL NOT NULL,
+  cap_hits INTEGER NOT NULL,
+  PRIMARY KEY (run_id, task, round)
+);
+
 CREATE TABLE IF NOT EXISTS hosted (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   config_hash TEXT,

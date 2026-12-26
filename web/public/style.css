@@ -254,3 +254,21 @@ table.data tr.group-row td {
 .notes { max-width: 78ch; }
 .notes ul { margin: 8px 0 0; padding-left: 20px; color: var(--text-secondary); }
 .notes li { margin: 4px 0; line-height: 1.6; }
+
+/* Terminal-Bench */
+.verdict { max-width: 70ch; font-size: 17px; line-height: 1.5; margin: 14px 0; }
+.range { position: relative; width: 150px; height: 14px; margin-top: 3px; border-bottom: 1px solid var(--axis); }
+.range-line { position: absolute; top: 5px; height: 2px; border-radius: 1px; background: var(--accent); opacity: 0.55; }
+.range-dot { position: absolute; top: 1px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+table.grid .tries { text-align: center; }
+.try { display: inline-block; width: 22px; font-weight: 700; text-align: center; cursor: default; }
+.try.pass { color: var(--good); }
+.try.fail { color: var(--bad); }
+.task-list { margin: 8px 0; }
+.task-list summary { cursor: pointer; color: var(--text-secondary); }
+.task-list p { max-width: 90ch; margin: 6px 0 0; }
+
+@media (max-width: 640px) {
+  /* So the score is on screen before anyone scrolls. */
+  .model-sub { white-space: normal; width: 9rem; }
+}

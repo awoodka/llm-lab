@@ -163,3 +163,42 @@ export function assertNoLeaks(html: string, where: string): void {
   assert.doesNotMatch(html, /(?<![\w.:/-])\/(home|mnt|srv|root)\//, where);
   assert.doesNotMatch(html, /[\w.+-]+@[\w-]+(\.[\w-]+)+/, where);
 }
+
+const CODERS = {
+  a: { base: { slug: 'model-a', name: 'Model A', arch: 'dense' }, engine: 'llama.cpp' },
+  b: { base: { slug: 'model-b', name: 'Model B', arch: 'moe' }, engine: 'vllm' },
+  c: { base: { slug: 'model-c', name: 'Model C', arch: 'dense' }, engine: 'vllm' },
+} as const;
+
+/** A Terminal-Bench run: two rounds of 40 tasks, of which the model solves the ones `solves` says. The rest run out of time. */
+export function codingBundle(who: keyof typeof CODERS, solves: (task: number, round: number) => boolean, o: { subset?: string; startedAt?: string; tasks?: number } = {}) {
+  const { base, engine } = CODERS[who];
+  const id = 'abc'.indexOf(who) + 1;
+  const attempts = [1, 2].flatMap((round) => Array.from({ length: o.tasks ?? 40 }, (_, i) => {
+    const passed = solves(i + 1, round);
+    return {
+      task: `task-${i + 1}`, category: i % 2 ? 'data-science' : 'security', difficulty: 'medium', round, passed, timed_out: !passed,
+      work_s: passed ? 120 : 900, grade_s: 5, turns: 10, gpu_j: 36000, prompt_tokens: 1000, cached_tokens: 900,
+      completion_tokens: 500, reasoning_tokens: 250, request_s: 10,
+    };
+  }));
+  return IngestBody.parse({
+    ...bundle(),
+    schema_version: 3,
+    bundle_sha: `coding-${who}`,
+    base_model: base,
+    model: { slug: base.slug, name: `${base.name} INT4`, base: base.slug, engine, format: 'gguf', quant: 'Q4_K' },
+    config: { slug: 'fast', name: 'Fast', config_hash: `hash-coding-${who}`, params: { ctx: 65536 }, launch_command: 'run.sh' },
+    run: {
+      id: `0000000${id}-1111-4222-8333-444444444444`, kind: 'evals', tier: 'terminal-bench', status: 'ok', started_at: o.startedAt ?? '2026-12-25T08:00:00Z',
+      duration_s: 36000, lab_version: '0.1.0', cli_args: 'lab tbench run', throttled: true, raw: { throttled_share: 0.004 },
+      telemetry: [0, 120, 240].map((t) => ({ t, power_w: 300, temp_c: 60, vram_mb: 20000, util: 90 })),
+    },
+    metrics: [],
+    eval_results: [{
+      task: 'terminal-bench-2.1', metric: 'tasks solved', value: attempts.filter((a) => a.passed).length / attempts.length,
+      harness: 'harbor', harness_version: '0.31.0', subset_id: o.subset ?? 'terminal-bench-2.1:abc', n_tasks: 40, attempts_per_task: 2,
+    }],
+    attempts,
+  });
+}

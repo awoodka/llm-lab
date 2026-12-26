@@ -3,7 +3,8 @@ import { num } from '../format.ts';
 /**
  * "How it's measured". Keep in step with the lab code: lab/src/lab/bench/http_chat.py (chat benchmark),
  * lab/src/lab/telemetry.py (sampling, throttle bits), lab/src/lab/gpu/hosted.py (clean start),
- * lab/src/lab/catalog.py (config hash), lab/src/lab/evals/cap.py (answer cap), lab/src/lab/evals/drivers/livebench.py.
+ * lab/src/lab/catalog.py (config hash), lab/src/lab/evals/cap.py (answer cap), lab/src/lab/tbench (coding tasks),
+ * web/src/scoring.ts (ranking), lab/src/lab/evals/drivers/livebench.py.
  */
 export const Methodology = (props: { hardware: Record<string, any>[]; builds: Record<string, any>[] }) => (
   <article class="prose">
@@ -30,9 +31,65 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
       <p>Hardware details appear here once results are published.</p>
     )}
 
+    <h2 id="coding">Coding: Terminal-Bench 2.1</h2>
+    <p>
+      <a href="https://www.tbench.ai">Terminal-Bench</a> gives a model a Linux container, a terminal and a job to do, such
+      as fixing code, recovering data or setting up a server. The model works alone until it says it is done or runs out of
+      time. Then the task's own tests decide whether it is solved.
+    </p>
+    <ul>
+      <li>
+        <strong>41 of the 89 tasks.</strong> These are the ones that ask for at most 15 minutes and 2 GB of memory, less
+        two whose official solution or tests are broken. The longer and heavier tasks are left out, so this is an easier set than the full benchmark.
+      </li>
+      <li><strong>Two rounds.</strong> Every model tries every task twice, and all models finish a round before the next one starts.</li>
+      <li>
+        <strong>The same rules for every model:</strong> the benchmark's standard agent, Terminus 2, run by Harbor; one task
+        at a time; one CPU core and 2 GB of memory in the container; and the task's own time limit.
+      </li>
+      <li><strong>Thinking at the highest setting.</strong> Each model runs at its "xhigh" level, with its maker's own sampling settings.</li>
+      <li>One reply can hold up to 32,768 tokens, thinking included.</li>
+      <li>
+        <strong>Speed counts.</strong> The clock runs while a model thinks, so a faster setup gets more done in the same 15
+        minutes. That is on purpose: it is what using the model on this card is like.
+      </li>
+      <li>
+        <strong>What counts as a failure.</strong> Running out of time or memory, or breaking the container so that the tests
+        can't run, is the model's own result. If this machine fails instead, for example because the model's server
+        crashed, the task runs again.
+      </li>
+      <li>
+        <strong>The tests themselves are checked.</strong> Every official solution passed three times before the first
+        round, and once more after the last.
+      </li>
+    </ul>
+
+    <h3>The ranking</h3>
+    <ul>
+      <li>Tasks solved is the average over the rounds, so a task solved in one round of two counts as a half.</li>
+      <li>
+        A model ranks above another only if its lead is unlikely to come from the choice of tasks. The test redraws the 41 tasks at random, with repeats, and
+        asks how often the lead would disappear. It must be less than 0.85% of the time, which is a 98.3% interval for
+        each pair of models. Otherwise the two share a rank, shown as "=1".
+      </li>
+      <li>This rule was fixed before the first run.</li>
+      <li>The likely range is the 95% interval of the same redraw for one model. Two ranges can overlap even when one model is clearly better, since both models face the same tasks.</li>
+    </ul>
+
+    <h3>What it can't tell you</h3>
+    <ul>
+      <li>Don't compare these numbers with public Terminal-Bench leaderboards. The tasks, time limits and hardware differ.</li>
+      <li>Each result is for one compressed version of a model, on one server and one card, and not for the model in general.</li>
+      <li>
+        The tasks need the internet. An outage before a task or during grading is noticed and waited out. One while a model
+        is working is not, and could cost it that task.
+      </li>
+      <li>The tasks are public, so newer models may have seen them in training.</li>
+    </ul>
+
     <h2 id="chat-benchmark">Chat benchmark</h2>
     <p>
-      Every config answers the same chat requests through its own HTTP API, the way a chat client talks to it.
+      Coding tasks don't show how fast a chat reply feels, so that is measured separately. Every config answers the same chat requests through its own HTTP API, the way a chat client talks to it.
     </p>
     <ul>
       <li><strong>Prompts:</strong> eight real chat prompts, each answered with up to 1,024 tokens, one request at a time, streamed.</li>
@@ -90,24 +147,24 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
     <h2>A clean GPU for every run</h2>
     <p>
       Before a run starts, the lab takes an exclusive lock on the GPU, stops the chat model this machine hosts, and waits
-      until less than 300 MiB of VRAM is in use and the GPU has cooled to 45 °C or below. The chat model restarts when the
-      run ends, even if the run fails.
+      until less than 300 MiB of VRAM is in use. A chat benchmark also waits for the GPU to cool to 45 °C or below. A
+      coding run doesn't, since it lasts for hours. The chat model restarts when the run ends, even if the run fails.
     </p>
 
     <h2>Power and efficiency</h2>
     <ul>
-      <li>GPU telemetry (VRAM, power, temperature, utilization and throttle reasons) is sampled every 100 ms through NVIDIA's NVML.</li>
+      <li>GPU telemetry (VRAM, power, temperature, utilization and throttle reasons) is read through NVIDIA's NVML, every 100 ms in a chat benchmark and every 10 seconds in the longer runs.</li>
       <li>
         Power and tokens per joule for each pass come from NVIDIA's cumulative energy counter over that pass. Only GPU power
         counts: CPU power isn't readable from inside the container.
       </li>
     </ul>
 
-    <h2>Quality: LiveBench</h2>
+    <h2 id="livebench">Older test: LiveBench</h2>
     <p>
-      Speed alone doesn't say whether a model can do the work, so each config is also scored on{' '}
-      <a href="https://livebench.ai">LiveBench</a> v1, the 2024-11-25 release: 872 questions across data analysis,
-      instruction following, math, reasoning and language. Coding is left out for now.
+      Before Terminal-Bench, configs were scored on <a href="https://livebench.ai">LiveBench</a> v1, the 2024-11-25 release: 872 questions across data analysis,
+      instruction following, math, reasoning and language. It didn't include
+      coding. Those results stay on the model pages, and no longer count towards the ranking.
     </p>
     <ul>
       <li>Answers are graded locally by LiveBench's own scorers. Most questions score 0 or 1; some give partial credit.</li>
@@ -130,25 +187,18 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
       </li>
     </ul>
 
-    <h2>The score</h2>
-    <ul>
-      <li>A config's score is the mean of its benchmark results.</li>
-      <li>The ± figure is one standard error, carried through from each benchmark's own error.</li>
-      <li>Configs whose scores are within one combined standard error share a rank, shown as "=2".</li>
-    </ul>
-
     <h2>Throttling</h2>
     <p>
       A run is flagged as throttled if the GPU reports hardware slowdown, thermal slowdown or a hardware power brake at any
       point. Running into the card's configured power limit is expected and doesn't count. Throttled runs stay visible with a
-      tag. A throttled chat benchmark never feeds the headline numbers; a throttled LiveBench run still counts, since
-      the answer cap doesn't depend on speed.
+      tag. A throttled chat benchmark never feeds the headline numbers. A coding run lasts for hours and can touch the
+      thermal limit for a moment, so it still counts, and its page says how much of the run was affected.
     </p>
 
     <h2>Reproducibility</h2>
     <p>
       Every run records a hardware snapshot (GPU, driver, CUDA, power limit, CPU, RAM and kernel), the engine build (the
-      vLLM version with the serving scripts' commit and patches), and the exact command. Each run has its own page with everything that was published, including the benchmark settings and a
+      vLLM or llama.cpp version, with the serving scripts' commit and patches), and the exact command. Each run has its own page with everything that was published, including the benchmark settings and a
       telemetry summary.
     </p>
 
@@ -156,7 +206,6 @@ export const Methodology = (props: { hardware: Record<string, any>[]; builds: Re
     <ul>
       <li>They describe this one machine, not every RTX 3090.</li>
       <li>Speed runs measure one request at a time with eight real prompts. That is not multi-user serving throughput.</li>
-      <li>Every score carries a standard error; configs too close to call share a rank.</li>
       <li>Each config is benchmarked with one sampling setup, the one it serves chat with. Another setting might score differently.</li>
       <li>Models may have seen LiveBench v1's 2024 questions during training, which would flatter them.</li>
       <li>Output quality (perplexity, KL divergence) isn't measured yet.</li>

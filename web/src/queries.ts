@@ -1,6 +1,8 @@
+import { CODING_TIER, TaskAttempt } from './contract.ts';
 import type { Db } from './db.ts';
-import { binomialStderr, score } from './scoring.ts';
-import type { BenchScore, Score } from './scoring.ts';
+import { binomialStderr } from './scoring.ts';
+import type { BenchScore } from './scoring.ts';
+import type { z } from 'zod';
 import type { HostedRow, PauseRow } from './status.ts';
 
 type Row = Record<string, any>;
@@ -36,6 +38,10 @@ export type EvalRow = {
   gen_kwargs: Record<string, unknown> | null;
 };
 
+export type Attempt = z.infer<typeof TaskAttempt>;
+
+export const ATTEMPT_COLUMNS = Object.keys(TaskAttempt.shape) as (keyof Attempt)[];
+
 export type RunSummary = {
   id: string;
   kind: 'speed' | 'quality' | 'evals';
@@ -53,6 +59,8 @@ export type RunSummary = {
   cap_tokens: number | null;
   metrics: MetricRow[];
   evals: EvalRow[];
+  /** Terminal-Bench runs only: every graded try, in the order they ran. */
+  attempts: Attempt[];
   telemetry: Record<string, number>[];
 };
 
@@ -69,6 +77,8 @@ export type ConfigView = {
   quality: RunSummary | null;
   evalsQuick: RunSummary | null;
   evalsDeep: RunSummary | null;
+  /** The latest Terminal-Bench run. */
+  coding: RunSummary | null;
   history: RunSummary[];
 };
 
@@ -107,10 +117,12 @@ function toRun(db: Db, r: Row, withTelemetry: boolean): RunSummary {
               FROM eval_results WHERE run_id = ? ORDER BY task, metric`)
     .all(r.id) as (Omit<EvalRow, 'gen_kwargs'> & { gen_kwargs_json: string | null })[])
     .map(({ gen_kwargs_json, ...e }) => ({ ...e, gen_kwargs: gen_kwargs_json ? JSON.parse(gen_kwargs_json) : null }));
+  const attempts = (db.prepare(`SELECT ${ATTEMPT_COLUMNS.join(', ')} FROM attempts WHERE run_id = ? ORDER BY round, rowid`).all(r.id) as Row[])
+    .map((a) => ({ ...a, passed: !!a.passed, timed_out: !!a.timed_out }) as Attempt);
   return {
     id: r.id, kind: r.kind, tier: r.tier, started_at: r.started_at, duration_s: r.duration_s, throttled: !!r.throttled,
     cli_args: r.cli_args, lab_version: r.lab_version, engine: r.engine, engine_version: r.engine_version,
-    commit_sha: r.commit_sha, driver: r.driver, cap_tokens: r.cap_tokens ?? null, metrics, evals,
+    commit_sha: r.commit_sha, driver: r.driver, cap_tokens: r.cap_tokens ?? null, metrics, evals, attempts,
     telemetry: withTelemetry ? JSON.parse(r.telemetry_json) : [],
   };
 }
@@ -147,6 +159,7 @@ function loadConfigs(db: Db, modelId: number, withHistory: boolean): ConfigView[
     quality: latestRun(db, c.id, 'quality'),
     evalsQuick: latestRun(db, c.id, 'evals', { tier: 'quick' }),
     evalsDeep: latestRun(db, c.id, 'evals', { tier: 'deep' }),
+    coding: latestRun(db, c.id, 'evals', { tier: CODING_TIER }),
     history: withHistory
       ? (db.prepare(`${RUN_SQL} WHERE r.config_id = ? ORDER BY r.started_at DESC`).all(c.id) as Row[]).map((r) => toRun(db, r, false))
       : [],
@@ -245,65 +258,15 @@ export function chatHeadline(cfg: ConfigView): ChatHeadline {
   };
 }
 
-// -- capability scoring --------------------------------------------------------------------
-
-export type ScoredConfig = {
-  m: ModelView;
-  cfg: ConfigView;
-  /** Percent solved per benchmark key, from the latest run of each tier. */
-  scores: Record<string, BenchScore>;
-  score: Score | null;
-  /** Chat-benchmark decode t/s under default sampling. */
-  speed?: MetricRow;
-  vram?: MetricRow;
-  throttled: boolean;
-};
-
-/** Eval results of one run, as percentages keyed by task. */
-function evalScores(run: RunSummary | null): Record<string, BenchScore> {
+// -- LiveBench -----------------------------------------------------------------------------
+/** A run's LiveBench results in percent, by benchmark. Shown on the model's page, and no longer ranked. */
+export function liveBenchScores(run: RunSummary): Record<string, BenchScore> {
   const out: Record<string, BenchScore> = {};
-  for (const e of run?.evals ?? []) {
+  for (const e of run.evals) {
     const value = e.value * 100;
     out[e.task] = { value, stderr: e.stderr != null ? e.stderr * 100 : e.n_tasks ? binomialStderr(value, e.n_tasks) : 0 };
   }
   return out;
-}
-
-/**
- * Every config with capability results, scored and ranked. A throttled run still counts: every answer
- * gets the same token cap, so throttling slows a run without changing what it may write.
- */
-export function scoredConfigs(models: ModelView[]): ScoredConfig[] {
-  const out: ScoredConfig[] = [];
-  for (const m of models) {
-    for (const cfg of m.configs) {
-      const quickRun = cfg.evalsQuick;
-      const deepRun = cfg.evalsDeep;
-      if (!quickRun && !deepRun) continue;
-      const scores = { ...evalScores(quickRun), ...evalScores(deepRun) };
-      const speed = pick(cfg.chat, 'decode_tps', { method: 'http-sampled' });
-      out.push({
-        m,
-        cfg,
-        scores,
-        score: score(scores),
-        speed,
-        vram: pick(cfg.chat, 'vram_peak_mb', { method: 'http' }),
-        throttled: !!(quickRun?.throttled || deepRun?.throttled),
-      });
-    }
-  }
-  return out;
-}
-
-/** Every benchmark any of these configs has a result for, in key order. */
-export function benchmarkKeys(scored: ScoredConfig[]): string[] {
-  return [...new Set(scored.flatMap((s) => Object.keys(s.scores)))].sort();
-}
-
-/** Only a config with a result for every benchmark is ranked. */
-export function hasEvery(s: ScoredConfig, benchmarks: string[]): boolean {
-  return benchmarks.every((key) => s.scores[key]);
 }
 
 /** A config whose latest chat benchmark may feed headline numbers: it exists and wasn't throttled. */

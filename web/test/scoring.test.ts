@@ -1,24 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { binomialStderr, rank, score } from '../src/scoring.ts';
+import { beats, likelyRange } from '../src/scoring.ts';
 
-const se = (value: number, n: number) => ({ value, stderr: binomialStderr(value, n) });
+const times = (n: number, x: number) => Array<number>(n).fill(x);
 
-test('score: the mean of the benchmarks, with their errors carried through', () => {
-  const s = score({ a: se(60, 100), b: se(40, 400) })!;
-  assert.equal(s.value, 50);
-  assert.equal(Number(s.stderr.toFixed(3)), Number((Math.hypot(binomialStderr(60, 100), binomialStderr(40, 400)) / 2).toFixed(3)));
-  assert.equal(score({}), null, 'no benchmarks, no score');
-});
+// The same cases as test_a_lead_is_clear_only_when_resampling_the_tasks_rarely_undoes_it in lab/tests/test_tbench_finish.py.
+for (const [better, worse, same, clear] of [[7, 0, 34, true], [4, 0, 37, false], [14, 3, 24, true], [10, 5, 26, false], [0, 0, 41, false]] as const) {
+  test(`beats: ${better} tasks better and ${worse} worse is ${clear ? 'a clear lead' : 'too close to call'}`, () => {
+    const a = [...times(better, 1), ...times(worse, 0), ...times(same, 1)];
+    const b = [...times(better, 0), ...times(worse, 1), ...times(same, 1)];
+    assert.equal(beats(a, b), clear);
+    assert.equal(beats(b, a), false);
+  });
+}
 
-test('rank: neighbours within one combined standard error share a rank', () => {
-  const rows = [
-    { name: 'first', score: { value: 70, stderr: 1 } },
-    { name: 'second', score: { value: 60, stderr: 3 } },
-    { name: 'third', score: { value: 57, stderr: 3 } },
-    { name: 'fourth', score: { value: 40, stderr: 2 } },
-  ];
-  const ranked = rank(rows);
-  assert.deepEqual(ranked.map((r) => [r.name, r.rankLabel]), [['first', '1'], ['second', '=2'], ['third', '=2'], ['fourth', '4']]);
-  assert.deepEqual(ranked[1].tiedWith, ['third']);
+test('the likely range surrounds the score and stays within the number of tasks', () => {
+  const half = likelyRange([...times(20, 1), ...times(20, 0)]);
+  assert.deepEqual(half, { lo: 14, hi: 26 }, 'the 95% interval of 40 coin flips');
+  assert.deepEqual(likelyRange(times(40, 1)), { lo: 40, hi: 40 });
 });

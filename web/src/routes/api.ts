@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { HostedBody, IngestBody, PauseBody } from '../contract.ts';
 import { contentHash, tx, type Db } from '../db.ts';
+import { ATTEMPT_COLUMNS } from '../queries.ts';
 
 class Conflict extends Error {}
 
@@ -117,6 +118,12 @@ export function ingest(db: Db, body: IngestBody, replace: boolean) {
       insEval.run(r.id, e.task, e.metric, e.filter, e.value, e.stderr ?? null, e.n_samples ?? null, e.limit_n ?? null,
         e.lm_eval_version ?? null, JSON.stringify(e.gen_kwargs),
         e.harness ?? null, e.harness_version ?? null, e.subset_id ?? null, e.n_tasks ?? null, e.attempts_per_task ?? null);
+    }
+    const insAttempt = db.prepare(
+      `INSERT INTO attempts (run_id, ${ATTEMPT_COLUMNS.join(', ')}) VALUES (?, ${ATTEMPT_COLUMNS.map(() => '?').join(', ')})`,
+    );
+    for (const a of body.attempts) {
+      insAttempt.run(r.id, ...ATTEMPT_COLUMNS.map((key) => (typeof a[key] === 'boolean' ? Number(a[key]) : a[key] ?? null)));
     }
     return { status: 'created' as const };
   });

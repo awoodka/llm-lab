@@ -75,8 +75,8 @@ test('an evals run needs schema v2 and a known tier', () => {
   assert.equal(IngestBody.safeParse(evalsBundle()).success, true);
 });
 
-test('vllm is the only engine a bundle may name', () => {
-  const other = { ...bundle(), model: { ...bundle().model, engine: 'llama.cpp' } };
+test('a bundle may only name an engine the site knows', () => {
+  const other = { ...bundle(), model: { ...bundle().model, engine: 'ollama' } };
   assert.equal(IngestBody.safeParse(other).success, false);
 });
 

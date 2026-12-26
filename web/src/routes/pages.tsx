@@ -1,20 +1,22 @@
 import { Hono, type Context } from 'hono';
 import type { Db } from '../db.ts';
+import { board, contenders, tasksText, verdict, type Board, type Standing } from '../board.ts';
+import { CODING_TIER } from '../contract.ts';
 import { DASH, date, depthLabel, engineLabel, gb, methodLabel, num } from '../format.ts';
 import {
-  CHAT_COHORTS, benchmarkKeys, bestConfig, hasEvery, chatHeadline, getHardware, getHosted, getModel, getModels,
-  getPause, getRun, hasSpeed, pick, scoredConfigs, siteSummary,
-  type ChatHeadline, type ConfigView, type EvalRow, type MetricRow, type ModelView, type RunSummary, type ScoredConfig,
+  CHAT_COHORTS, bestConfig, chatHeadline, getHardware, getHosted, getModel, getModels, getPause, getRun, hasSpeed,
+  liveBenchScores, pick, siteSummary,
+  type ChatHeadline, type ConfigView, type EvalRow, type MetricRow, type ModelView, type RunSummary,
 } from '../queries.ts';
-import { rank } from '../scoring.ts';
 import { siteConfig } from '../site.ts';
 import { hostingView, type ProbeFn } from '../status.ts';
+import { AttemptsTable, CodingBoard } from '../views/board.tsx';
 import { Chart, HardwareFooter, Layout, Tile, type ChartSpec } from '../views/layout.tsx';
 import { Methodology } from '../views/methodology.tsx';
 import { StatusLine } from '../views/status.tsx';
 
 const INTRO =
-  "Local Inference is my lab for running open-weight language models on one RTX 3090 at its stock 350 W. I tune setups for each model, score them on LiveBench, and measure their speed separately. Every answer gets the same token cap, thinking included, so a faster setup gets no extra room to reason. Every number comes from a scripted, hash-locked config, so results are reproducible.";
+  "Local Inference is my lab for running open-weight language models on one RTX 3090 at its stock 350 W. I tune a setup for each model, give them all the same real coding and terminal tasks, and count how many they solve. Every number comes from a scripted, hash-locked config, so results are reproducible.";
 
 type Row = { m: ModelView; cfg: ConfigView; ch: ChatHeadline };
 
@@ -35,6 +37,7 @@ const COLUMNS: { key: string; label: string; numeric?: boolean; value: (r: Row) 
 /** How a run was measured, for history tables and run pages. */
 function runKind(r: Pick<RunSummary, 'kind' | 'tier'>): string {
   if (r.kind === 'speed') return 'chat benchmark';
+  if (r.tier === CODING_TIER) return 'Terminal-Bench';
   return `${r.kind}${r.tier ? ` (${r.tier})` : ''}`;
 }
 
@@ -53,32 +56,10 @@ function qs(current: Record<string, string>, patch: Record<string, string | unde
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const CAPABILITY_INTRO =
-  'Every setup on one RTX 3090, ranked by its LiveBench score. Every answer gets the same token cap, thinking included, and an answer cut off at the cap scores 0. LiveBench v1\u2019s questions are from 2024 and may be in newer models\u2019 training data, so compare setups of one model rather than trusting absolute scores.';
+const CODING_INTRO =
+  'Each model works on its own in a Linux terminal, on tasks such as fixing code, recovering data and setting up servers. It has 15 minutes per task at most, so speed counts too.';
 
 const capText = (tokens: number | null | undefined) => (tokens == null ? DASH : `${num(tokens, 0)} tokens`);
-
-type BoardRow = { s: ScoredConfig; rankLabel: string; tieNote?: string };
-type BoardGroup = { title: string; rows: BoardRow[] };
-
-/** Configs with every benchmark are ranked; the rest follow, sorted by the mean of what they have. */
-function boardGroups(scored: ScoredConfig[], benchmarks: string[]): BoardGroup[] {
-  const shown = scored.filter((s) => s.score);
-  const complete = (s: ScoredConfig) => hasEvery(s, benchmarks);
-  const ranked = rank(shown.filter(complete).map((s) => ({ ...s, name: s.m.name, score: s.score! })));
-  const unranked = shown.filter((s) => !complete(s)).sort((a, b) => b.score!.value - a.score!.value);
-  return [
-    {
-      title: 'Ranked \u00b7 every benchmark',
-      rows: ranked.map((r) => ({
-        s: r,
-        rankLabel: r.rankLabel,
-        tieNote: r.tiedWith.length ? `Too close to call with ${r.tiedWith.join(' and ')}: the scores are within one combined standard error.` : undefined,
-      })),
-    },
-    { title: 'Not ranked yet \u00b7 missing benchmarks', rows: unranked.map((s) => ({ s, rankLabel: '\u2013' })) },
-  ].filter((g) => g.rows.length > 0);
-}
 
 /** Branded 404, registered on the top-level pages app (see app.ts). */
 export function notFoundPage(c: Context) {
@@ -105,12 +86,8 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const withEngine = (x: { m: ModelView; cfg: ConfigView }) => <>{modelLink(x)} · {engineLabel(x.m.engine)}</>;
     const lead = summary.fastestChat;
 
-    // Capability leads once a config has every benchmark; until then the speed tiles stand.
-    const scored = scoredConfigs(models);
-    const benchmarks = benchmarkKeys(scored);
-    const bestScore = scored
-      .filter((s) => s.score && hasEvery(s, benchmarks))
-      .sort((a, b) => b.score!.value - a.score!.value)[0];
+    // The coding ranking leads once there is one; until then the speed tiles stand.
+    const coding = board(contenders(models));
 
     return c.html(
       <Layout title="Local Inference · open-weight LLMs on one RTX 3090" tab="home" path="/" footer={<HardwareFooter {...getHardware(db)} />}>
@@ -120,14 +97,19 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
           <p><a href="/methodology">How it's measured →</a></p>
         </section>
 
-        {bestScore ? (
-          <section class="tiles" aria-label="Headline results">
-            <Tile
-              label="Best score"
-              value={num(bestScore.score!.value, 1)}
-              unit={`\u00b1 ${num(bestScore.score!.stderr, 1)}`}
-              note={modelLink(bestScore)}
-            />
+        {coding ? (
+          <section aria-label="Headline results">
+            <p class="verdict">{verdict(coding)} <a href="/benchmarks">See every task →</a></p>
+            <div class="tiles">
+              {coding.standings.slice(0, 3).map((s) => (
+                <Tile
+                  label={s.m.base.name}
+                  value={tasksText(s.solved)}
+                  unit={`of ${coding.tasks.length} tasks`}
+                  note={<a href={modelUrl(s.m, s.cfg)}>{num(s.minutes, 1)} min per task</a>}
+                />
+              ))}
+            </div>
           </section>
         ) : lead ? (
           <section class="tiles" aria-label="Headline results">
@@ -151,7 +133,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
           </article>
           <article class="card">
             <h2>Benchmarks</h2>
-            <p>Every model and config ranked by its LiveBench score, and its speed measured separately: chat generation, VRAM, power and efficiency, with the exact launch command for each.</p>
+            <p>Models ranked by the coding tasks they solve, and their speed measured separately: chat generation, VRAM, power and efficiency, with the exact launch command for each.</p>
             <a class="button primary" href="/benchmarks">View benchmarks →</a>
           </article>
         </section>
@@ -165,7 +147,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     return lead ? c.json({ decode_tok_s: lead.metric.value }) : c.notFound();
   });
 
-  // -- benchmarks: capability first, speed alongside --------------------------------------
+  // -- benchmarks: coding first, speed alongside --------------------------------------
   app.get('/benchmarks', async (c) => {
     const q = c.req.query();
     const models = getModels(db);
@@ -175,12 +157,9 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const bases = [...new Map(models.map((m) => [m.base.slug, m.base.name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
     const matches = (m: ModelView) => (!q.engine || m.engine === q.engine) && (!q.arch || m.base.arch === q.arch) && (!q.base || m.base.slug === q.base);
 
-    const scored = scoredConfigs(models).filter((s) => matches(s.m));
-    const benchmarks = benchmarkKeys(scored);
-    const groups = boardGroups(scored, benchmarks);
-    const speedOnly = models.filter(matches).flatMap((m) => m.configs).filter((cfg) => hasSpeed(cfg) && !cfg.evalsQuick && !cfg.evalsDeep).length;
-    // Capability is the default view, but an empty table helps nobody: fall back until it has rows.
-    const tab = q.view === 'speed' || (q.view !== 'capability' && groups.length === 0) ? 'speed' : 'capability';
+    const coding = board(contenders(models));
+    // Coding is the default view, but an empty table helps nobody: fall back until it has rows.
+    const tab = q.view === 'speed' || (q.view !== 'coding' && !coding) ? 'speed' : 'coding';
 
     let rows: Row[] = q.all
       ? models.flatMap((m) => m.configs.filter(hasSpeed).map((cfg) => toRow(m, cfg)))
@@ -213,8 +192,8 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         tab="benchmarks"
         path="/benchmarks"
         description={
-          tab === 'capability'
-            ? 'Open-weight models scored on LiveBench on one RTX 3090, every answer under the same token cap.'
+          tab === 'coding'
+            ? 'Open-weight models on one RTX 3090, ranked by the Terminal-Bench 2.1 coding tasks they solve.'
             : 'Every model and config benchmarked on one RTX 3090, side by side: chat generation speed, time to first token, VRAM, power and tokens per joule.'
         }
         charts={tab === 'speed'}
@@ -232,58 +211,37 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         ) : (
           <>
             <nav class="tabs" aria-label="Benchmark view">
-              <a href={qs(q, { view: 'capability' })} aria-current={tab === 'capability' ? 'page' : undefined}>Capability</a>
+              <a href={qs(q, { view: 'coding' })} aria-current={tab === 'coding' ? 'page' : undefined}>Coding</a>
               <a href={qs(q, { view: 'speed' })} aria-current={tab === 'speed' ? 'page' : undefined}>Speed</a>
             </nav>
             <p class="meta">
-              {tab === 'capability' ? CAPABILITY_INTRO : 'Local model performance, measured on one machine.'} <a href="/methodology">How it's measured</a>
+              {tab === 'coding' ? CODING_INTRO : 'Local model performance, measured on one machine.'} <a href={tab === 'coding' ? '/methodology#coding' : '/methodology'}>How it's measured</a>
             </p>
 
-            <form class="filters" method="get">
-              <label>Engine <select name="engine"><option value="">All</option>{engines.map((e) => <option value={e} selected={q.engine === e}>{engineLabel(e)}</option>)}</select></label>
-              <label>Base model <select name="base"><option value="">All</option>{bases.map(([slug, name]) => <option value={slug} selected={q.base === slug}>{name}</option>)}</select></label>
-              <label>Architecture <select name="arch"><option value="">All</option><option value="dense" selected={q.arch === 'dense'}>Dense</option><option value="moe" selected={q.arch === 'moe'}>MoE</option></select></label>
-              {tab === 'speed'
-                ? <label class="check"><input type="checkbox" name="all" value="1" checked={!!q.all} /> Show every config</label>
-                : q.all && <input type="hidden" name="all" value={q.all} />}
-              <input type="hidden" name="view" value={tab} />
-              {q.sort && <input type="hidden" name="sort" value={q.sort} />}
-              {q.dir && <input type="hidden" name="dir" value={q.dir} />}
-              <button type="submit">Apply</button>
-            </form>
-
-            {tab === 'capability' ? (
-              groups.length === 0 ? (
+            {tab === 'coding' ? (
+              coding ? (
+                <CodingBoard board={coding} href={(s) => modelUrl(s.m, s.cfg)} />
+              ) : (
                 <section class="empty">
                   <p>
-                    No capability evals published yet. Until then, the{' '}
-                    <a href={qs(q, { view: 'speed' })}>Speed tab</a> has what each one delivers.
+                    No coding results published yet. Until then, the{' '}
+                    <a href={qs(q, { view: 'speed' })}>Speed tab</a> has what each model delivers.
                   </p>
                 </section>
-              ) : (
-                <>
-                  <h2>Capability benchmarks</h2>
-                  <p class="meta">Percent of tasks solved. The score carries ± one standard error, and rows sharing a rank are too close to call.</p>
-                  <CapabilityTable groups={groups} benchmarks={benchmarks} />
-                  {speedOnly > 0 && (
-                    <p class="muted small">
-                      {plural(speedOnly, 'config')} {speedOnly === 1 ? 'has' : 'have'} speed numbers but no capability evals yet; they are on the{' '}
-                      <a href={qs(q, { view: 'speed' })}>Speed tab</a>.
-                    </p>
-                  )}
-
-                  <section class="notes">
-                    <h2>How the score works</h2>
-                    <ul>
-                      <li><strong>Score</strong> = the mean of a config's benchmark results. Only configs with every benchmark are ranked.</li>
-                      <li><strong>Answer cap</strong>: every answer may use the same number of tokens, thinking included. An answer cut off at the cap scores 0.</li>
-                      <li><strong>Too close to call</strong>: scores within one combined standard error of each other share a rank, shown as "=2".</li>
-                    </ul>
-                  </section>
-                </>
               )
             ) : (
               <>
+                <form class="filters" method="get">
+                  <label>Engine <select name="engine"><option value="">All</option>{engines.map((e) => <option value={e} selected={q.engine === e}>{engineLabel(e)}</option>)}</select></label>
+                  <label>Base model <select name="base"><option value="">All</option>{bases.map(([slug, name]) => <option value={slug} selected={q.base === slug}>{name}</option>)}</select></label>
+                  <label>Architecture <select name="arch"><option value="">All</option><option value="dense" selected={q.arch === 'dense'}>Dense</option><option value="moe" selected={q.arch === 'moe'}>MoE</option></select></label>
+                  <label class="check"><input type="checkbox" name="all" value="1" checked={!!q.all} /> Show every config</label>
+                  <input type="hidden" name="view" value="speed" />
+                  {q.sort && <input type="hidden" name="sort" value={q.sort} />}
+                  {q.dir && <input type="hidden" name="dir" value={q.dir} />}
+                  <button type="submit">Apply</button>
+                </form>
+
                 <p class="muted small">
                   {q.all ? 'Every benchmarked config.' : 'One row per model, using its fastest config.'}{' '}
                   Every number comes from the chat benchmark: the same eight real prompts sent through the server's HTTP API, one at a time.
@@ -342,7 +300,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         title="How it's measured"
         tab="benchmarks"
         path="/methodology"
-        description="How Local Inference measures models on one RTX 3090: LiveBench under a fixed answer cap, the chat benchmark, explicit engine flags, GPU telemetry, power and efficiency, and limits."
+        description="How Local Inference measures models on one RTX 3090: coding tasks from Terminal-Bench 2.1, the chat benchmark, explicit engine flags, GPU telemetry, power and efficiency, and limits."
       >
         <Methodology {...getHardware(db)} />
       </Layout>,
@@ -353,12 +311,9 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
   app.get('/m/:slug', (c) => {
     const model = getModel(db, c.req.param('slug'));
     if (!model) return c.notFound();
-    const scored = scoredConfigs([model]);
-    const benchmarks = benchmarkKeys(scoredConfigs(getModels(db)));
-    const topRanked = scored
-      .filter((s) => s.score && hasEvery(s, benchmarks))
-      .sort((a, b) => b.score!.value - a.score!.value)[0];
-    const cfg = model.configs.find((x) => x.slug === c.req.query('c')) ?? topRanked?.cfg ?? bestConfig(model) ?? model.configs[0];
+    const coding = board(contenders(getModels(db)));
+    const best = coding?.standings.find((s) => s.m.id === model.id);
+    const cfg = model.configs.find((x) => x.slug === (c.req.query('c') ?? best?.cfg.slug)) ?? bestConfig(model) ?? model.configs[0];
     if (!cfg) return c.notFound();
     const ch = chatHeadline(cfg);
 
@@ -400,7 +355,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         title={model.name}
         tab="benchmarks"
         path={modelUrl(model, cfg)}
-        description={`${model.name} (${cfg.name}, ${engineLabel(model.engine)}) on a single RTX 3090: ${num(ch.decode?.value)} t/s chat generation. Launch command, settings, chat benchmark, power and efficiency.`}
+        description={`${model.name} (${cfg.name}, ${engineLabel(model.engine)}) on a single RTX 3090. ${ch.decode ? `${num(ch.decode.value)} t/s chat generation. ` : ''}Launch command, settings and benchmark results.`}
         charts
         footer={<HardwareFooter {...getHardware(db)} />}
       >
@@ -432,6 +387,11 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
           </section>
         )}
         {cfg.chat?.throttled && <p class="warn">⚠ A speed run hit thermal or power-brake throttling; its numbers may be low.</p>}
+
+        <section>
+          <h2>Coding</h2>
+          <Coding cfg={cfg} coding={coding} />
+        </section>
 
         <section>
           <h2>Settings</h2>
@@ -522,10 +482,13 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
           )}
         </section>
 
-        <section>
-          <h2>Capability</h2>
-          <Capability cfg={cfg} scored={scored.find((s) => s.cfg.id === cfg.id)} />
-        </section>
+        {(cfg.evalsQuick || cfg.evalsDeep) && (
+          <section>
+            <h2>LiveBench</h2>
+            <p class="muted small">An older test that is no longer ranked. <a href="/methodology#livebench">What it measured</a></p>
+            <LiveBench cfg={cfg} />
+          </section>
+        )}
 
         <section>
           <h2>Run history</h2>
@@ -556,7 +519,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const run = getRun(db, c.req.param('id'));
     if (!run) return c.notFound();
     return c.html(
-      <Layout title={`Run ${run.id.slice(0, 8)}`} tab="benchmarks" path={`/runs/${run.id}`} description={`Raw published record of a ${run.kind} run of ${run.model_name} (${run.config_name}).`}>
+      <Layout title={`Run ${run.id.slice(0, 8)}`} tab="benchmarks" path={`/runs/${run.id}`} description={`Raw published record of a ${run.kind} run of ${run.model_name} (${run.config_name}).`} charts={run.attempts.length > 0}>
         <p class="crumb"><a href={`/m/${run.model_slug}?c=${run.config_slug}`}>← {run.model_name} · {run.config_name}</a></p>
         <h1>Run {run.id.slice(0, 8)}</h1>
         <div class="table-wrap">
@@ -564,17 +527,31 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
             <tbody>
               <tr><td>Kind</td><td>{runKind(run)}</td></tr>
               <tr><td>Started</td><td>{date(run.started_at)} UTC</td></tr>
-              <tr><td>Duration</td><td>{run.duration_s != null ? `${num(run.duration_s, 0)} s` : DASH}</td></tr>
+              <tr><td>Duration</td><td>{run.duration_s == null ? DASH : run.attempts.length ? `${num(run.duration_s / 3600, 1)} h` : `${num(run.duration_s, 0)} s`}</td></tr>
               <tr><td>Engine</td><td><code>{run.engine}@{run.commit_sha}</code> (build {run.engine_version ?? '?'})</td></tr>
               <tr><td>Driver</td><td>{run.driver}</td></tr>
-              <tr><td>Throttled</td><td>{run.throttled ? 'yes' : 'no'}</td></tr>
+              <tr><td>Throttled</td><td>{run.throttled ? `yes${run.raw.throttled_share != null ? `, in ${num(run.raw.throttled_share * 100, 1)}% of samples` : ''}` : 'no'}</td></tr>
               <tr><td>Command</td><td><code>{run.cli_args}</code></td></tr>
               <tr><td>Lab version</td><td><code>{run.lab_version}</code></td></tr>
             </tbody>
           </table>
         </div>
-        <h2>Metrics</h2>
-        <MetricTable metrics={run.metrics} />
+        {run.attempts.length > 0 && (
+          <>
+            <h2>Every task</h2>
+            <AttemptsTable run={run} />
+            <div class="grid-2">
+              <Chart id="chart-run-power" title="GPU power during the run" subtitle="Average of every five minutes" spec={hoursChart(run, 'power_w', 'GPU power', 'W')} height={200} />
+              <Chart id="chart-run-temp" title="GPU temperature during the run" subtitle="Average of every five minutes" spec={hoursChart(run, 'temp_c', 'GPU temperature', '°C')} height={200} />
+            </div>
+          </>
+        )}
+        {run.metrics.length > 0 && (
+          <>
+            <h2>Metrics</h2>
+            <MetricTable metrics={run.metrics} />
+          </>
+        )}
         {run.evals.length > 0 && (
           <>
             <h2>Eval results</h2>
@@ -612,61 +589,37 @@ const MetricTable = (props: { metrics: { key: string; method: string; n_prompt: 
   </div>
 );
 
-/** Every ranked and unranked config, one column per benchmark. */
-const CapabilityTable = (props: { groups: BoardGroup[]; benchmarks: string[] }) => (
-  <div class="table-wrap">
-    <table class="data">
-      <thead>
-        <tr>
-          <th class="num">#</th>
-          <th>Model · config</th>
-          <th class="num">Score</th>
-          {props.benchmarks.map((key, i) => <th class={i === 0 ? 'num grp-start' : 'num'}>{key}</th>)}
-          <th class="num grp-start">Chat t/s</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.groups.map((g) => (
-          <>
-            <tr class="group-row"><td colspan={props.benchmarks.length + 4}>{g.title}</td></tr>
-            {g.rows.map(({ s, rankLabel, tieNote }) => (
-              <tr>
-                <td class="num rank" title={tieNote}>{rankLabel}</td>
-                <td>
-                  <div class="model-name">
-                    <a href={modelUrl(s.m, s.cfg)}>{s.m.name}</a>
-                    {s.throttled && <span class="tag">throttled</span>}
-                  </div>
-                  <div class="muted small">{s.cfg.name}</div>
-                </td>
-                <td class="num">{num(s.score!.value, 1)}<span class="muted small"> ± {num(s.score!.stderr, 1)}</span></td>
-                {props.benchmarks.map((key, i) => {
-                  const v = s.scores[key];
-                  return (
-                    <td class={`num${i === 0 ? ' grp-start' : ''}${v ? '' : ' muted'}`} title={v ? undefined : 'Not run yet'}>
-                      {v ? num(v.value, 1) : DASH}
-                    </td>
-                  );
-                })}
-                <td class="num grp-start">{s.speed ? num(s.speed.value) : DASH}</td>
-              </tr>
-            ))}
-          </>
-        ))}
-      </tbody>
-    </table>
-  </div>
-);
+/** A coding run's telemetry covers hours, as five-minute means. */
+const hoursChart = (run: RunSummary, field: string, label: string, unit: string): ChartSpec => ({
+  type: 'line', unit, xLabel: 'hours into the run', xUnit: 'h', yLabel: label,
+  series: [{ label, slot: 1, data: run.telemetry.map((s) => ({ x: s.t / 3600, y: s[field] })) }],
+});
 
-/** One config's capability: the score it earns, and every benchmark behind it. */
-const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
-  const s = props.scored;
-  if (!s) return <p class="muted">Not measured yet.</p>;
+/** Where one config stands on the coding tasks. */
+const Coding = (props: { cfg: ConfigView; coding: Board | null }) => {
+  const { cfg, coding } = props;
+  const s: Standing | undefined = coding?.standings.find((x) => x.cfg.id === cfg.id);
+  if (!coding || !s) return <p class="muted">Not measured yet.</p>;
+  return (
+    <>
+      <section class="tiles">
+        <Tile label="Tasks solved" value={tasksText(s.solved)} unit={`of ${coding.tasks.length}`} note={`likely range ${tasksText(s.range.lo)} to ${tasksText(s.range.hi)}`} />
+        <Tile label="Rank" value={s.tied ? `=${s.rank}` : String(s.rank)} unit={`of ${coding.standings.length}`} note={s.tied ? 'too close to call' : undefined} />
+        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${coding.tasks.length * coding.rounds} tries`} />
+        <Tile label="Median time per task" value={num(s.minutes, 1)} unit="min" />
+        <Tile label="Generation while working" value={num(s.tps, 0)} unit="t/s" note="includes reading prompts" />
+      </section>
+      <p class="muted small"><a href={`/runs/${s.run.id}`}>Every task of this run</a> · <a href="/benchmarks?view=coding">Compare models</a> · <a href="/methodology#coding">How it's measured</a></p>
+    </>
+  );
+};
+
+/** One config's LiveBench results, and how they were measured. */
+const LiveBench = (props: { cfg: ConfigView }) => {
   const results = [props.cfg.evalsQuick, props.cfg.evalsDeep].flatMap((run) => (run ? run.evals.map((e) => ({ run, e })) : []));
   return (
     <>
       <section class="tiles">
-        <Tile label="Score" value={s.score ? num(s.score.value, 1) : DASH} unit={s.score ? `± ${num(s.score.stderr, 1)}` : undefined} />
         <Tile
           label="Answer cap"
           value={capText(props.cfg.evalsQuick?.cap_tokens ?? props.cfg.evalsDeep?.cap_tokens)}
@@ -688,7 +641,7 @@ const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
           </thead>
           <tbody>
             {results.map(({ run, e }) => {
-              const v = s.scores[e.task];
+              const v = liveBenchScores(run)[e.task];
               const metric = (key: string) => pick(run, key, { method: e.task })?.value;
               return (
                 <tr>
@@ -708,7 +661,7 @@ const Capability = (props: { cfg: ConfigView; scored?: ScoredConfig }) => {
           </tbody>
         </table>
       </div>
-      {(s.cfg.evalsQuick?.throttled || s.cfg.evalsDeep?.throttled) && (
+      {(props.cfg.evalsQuick?.throttled || props.cfg.evalsDeep?.throttled) && (
         <p class="warn">⚠ An eval run hit throttling. Its scores still count, since the answer cap doesn't depend on speed; its timings may be slow.</p>
       )}
     </>

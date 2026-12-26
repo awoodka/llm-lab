@@ -16,10 +16,7 @@ function seeded(): Db {
 
 const QUICK_RUN = '11111111-2222-4333-8444-555555555555';
 
-/**
- * One config with every benchmark, one with the quick tier only, one with speed alone:
- * every state the capability table has to render.
- */
+/** One config with both LiveBench tiers, one with the quick tier only, one with speed alone. */
 function scoredDb(): Db {
   const db = seeded();
   ingest(db, evalsBundle({ tier: 'quick' }), false);
@@ -117,24 +114,6 @@ test('throttled runs are tagged and never feed the headline numbers', async () =
   assert.match(all.html, /class="tag">throttled</);
 });
 
-test('the capability tab ranks configs on the benchmarks the runs carry', async () => {
-  const app = createPagesApp(scoredDb(), probe('up'));
-  const { status, html } = await get(app, '/benchmarks');
-  assert.equal(status, 200);
-
-  assert.match(html, /aria-current="page">Capability</, 'capability is the default view once evals exist');
-  assert.doesNotMatch(html, /chart\.umd\.min\.js/, 'the capability view draws no charts');
-
-  // 24, 46 and 10 percent: the mean is 26.7. The quick-only config has 24 and 46: 35.0, but it is not ranked.
-  assert.match(html, /Ranked . every benchmark/);
-  assert.match(html, /26\.7/);
-  assert.match(html, /Not ranked yet . missing benchmarks/);
-  assert.match(html, /35\.0/);
-  for (const key of ['bench_a', 'bench_b', 'bench_c']) assert.match(html, new RegExp(`<th class="num[^"]*">${key}</th>`), key);
-  assert.match(html, /1 config has speed numbers but no capability evals yet/);
-  assert.match(html, /How the score works/);
-});
-
 test('the speed tab keeps the table and the chat chart', async () => {
   const app = createPagesApp(scoredDb(), probe('up'));
   const { html } = await get(app, '/benchmarks?view=speed');
@@ -143,33 +122,17 @@ test('the speed tab keeps the table and the chat chart', async () => {
   assert.match(html, /data-chart="chart-chat"/);
 });
 
-test('without evals the benchmarks page falls back to speed, and says so on the capability tab', async () => {
-  const app = createPagesApp(seeded(), probe('up'));
-  assert.match((await get(app, '/benchmarks')).html, /aria-current="page">Speed</);
-  const capability = await get(app, '/benchmarks?view=capability');
-  assert.match(capability.html, /No capability evals published yet/);
-});
-
-test('the homepage leads with the score once a config is ranked, and with speed until then', async () => {
-  const speedOnly = await get(createPagesApp(seeded(), probe('up')), '/');
-  assert.match(speedOnly.html, /Fastest chat generation/);
-  assert.doesNotMatch(speedOnly.html, /Best score/);
-
-  const ranked = await get(createPagesApp(scoredDb(), probe('up')), '/');
-  assert.match(ranked.html, /Best score[\s\S]*26\.7/);
-  assert.doesNotMatch(ranked.html, /Fastest chat generation/);
-});
-
-test('the model page opens on the ranked config and shows every benchmark behind its score', async () => {
+test('without coding results the benchmarks page falls back to speed, and says so on the coding tab', async () => {
   const app = createPagesApp(scoredDb(), probe('up'));
-  const { html } = await get(app, `/m/${MODEL}`);
-  assert.match(html, /<h2>Capability<\/h2>/);
-  assert.match(html, /Score<\/div><div class="tile-value">26\.7/, 'it defaults to the ranked config');
+  assert.match((await get(app, '/benchmarks')).html, /aria-current="page">Speed</);
+  assert.match((await get(app, '/benchmarks?view=coding')).html, /No coding results published yet/);
+});
+
+test('the model page shows every LiveBench result of a config', async () => {
+  const { html } = await get(createPagesApp(scoredDb(), probe('up')), `/m/${MODEL}?c=default`);
+  assert.match(html, /<h2>LiveBench<\/h2>/);
   assert.match(html, /<td>bench_c<div class="muted small">accuracy<\/div><\/td>/);
   assert.match(html, /Answer cap<\/div><div class="tile-value">32,768 tokens/, 'the cap the run recorded');
-
-  const other = await get(app, `/m/${MODEL}?c=wide`);
-  assert.match(other.html, /Score<\/div><div class="tile-value">35\.0/);
 });
 
 test('an evals run page lists its results', async () => {
@@ -180,7 +143,7 @@ test('an evals run page lists its results', async () => {
   assert.match(html, /24\.0%/);
 });
 
-test('the capability pages never show tailnet addresses, local paths or emails either', async () => {
+test('the LiveBench pages never show tailnet addresses, local paths or emails either', async () => {
   const app = createPagesApp(scoredDb(), probe('up'));
   for (const path of ['/', '/benchmarks', '/benchmarks?view=speed', `/m/${MODEL}`, `/runs/${QUICK_RUN}`]) {
     const { html } = await get(app, path);
