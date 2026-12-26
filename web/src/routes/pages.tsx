@@ -4,9 +4,8 @@ import { board, contenders, tasksText, verdict, type Board, type Standing } from
 import { CODING_TIER } from '../contract.ts';
 import { DASH, date, depthLabel, engineLabel, gb, methodLabel, num } from '../format.ts';
 import {
-  CHAT_COHORTS, bestConfig, chatHeadline, getHardware, getHosted, getModel, getModels, getPause, getRun, hasSpeed,
-  liveBenchScores, pick, siteSummary,
-  type ChatHeadline, type ConfigView, type EvalRow, type MetricRow, type ModelView, type RunSummary,
+  CHAT_COHORTS, bestConfig, chatHeadline, chatRows, getHardware, getHistory, getHosted, getModel, getModels, getPause, getRun, pick, siteSummary,
+  type ChatRow, type ConfigView, type EvalRow, type MetricRow, type ModelView, type Run,
 } from '../queries.ts';
 import { siteConfig } from '../site.ts';
 import { hostingView, type ProbeFn } from '../status.ts';
@@ -18,11 +17,7 @@ import { StatusLine } from '../views/status.tsx';
 const INTRO =
   "Local Inference is my lab for running open-weight language models on one RTX 3090 at its stock 350 W. I tune a setup for each model, give them all the same real coding and terminal tasks, and count how many they solve. Every number comes from a scripted, hash-locked config, so results are reproducible.";
 
-type Row = { m: ModelView; cfg: ConfigView; ch: ChatHeadline };
-
-const toRow = (m: ModelView, cfg: ConfigView): Row => ({ m, cfg, ch: chatHeadline(cfg) });
-
-const COLUMNS: { key: string; label: string; numeric?: boolean; value: (r: Row) => number | string | null | undefined; show: (r: Row) => string }[] = [
+const COLUMNS: { key: string; label: string; numeric?: boolean; value: (r: ChatRow) => number | string | null | undefined; show: (r: ChatRow) => string }[] = [
   { key: 'model', label: 'Model', value: (r) => r.m.name, show: (r) => r.m.name },
   { key: 'engine', label: 'Engine', value: (r) => engineLabel(r.m.engine), show: (r) => engineLabel(r.m.engine) },
   { key: 'size', label: 'Size', numeric: true, value: (r) => r.m.file_size_bytes, show: (r) => gb(r.m.file_size_bytes) },
@@ -35,7 +30,7 @@ const COLUMNS: { key: string; label: string; numeric?: boolean; value: (r: Row) 
 ];
 
 /** How a run was measured, for history tables and run pages. */
-function runKind(r: Pick<RunSummary, 'kind' | 'tier'>): string {
+function runKind(r: Run): string {
   if (r.kind === 'speed') return 'chat benchmark';
   if (r.tier === CODING_TIER) return 'Terminal-Bench';
   return `${r.kind}${r.tier ? ` (${r.tier})` : ''}`;
@@ -47,19 +42,10 @@ function modelUrl(m: ModelView, cfg?: ConfigView) {
   return `/m/${encodeURIComponent(m.slug)}${cfg ? `?c=${encodeURIComponent(cfg.slug)}` : ''}`;
 }
 
-function qs(current: Record<string, string>, patch: Record<string, string | undefined>) {
-  const p = new URLSearchParams({ ...current });
-  for (const [k, v] of Object.entries(patch)) (v === undefined || v === '' ? p.delete(k) : p.set(k, v));
-  const s = p.toString();
-  return s ? `?${s}` : '?';
-}
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const qs = (current: Record<string, string>, patch: Record<string, string>) => `?${new URLSearchParams({ ...current, ...patch })}`;
 
 const CODING_INTRO =
   'Each model works on its own in a Linux terminal, on tasks such as fixing code, recovering data and setting up servers. It has 15 minutes per task at most, so speed counts too.';
-
-const capText = (tokens: number | null | undefined) => (tokens == null ? DASH : `${num(tokens, 0)} tokens`);
 
 /** Branded 404, registered on the top-level pages app (see app.ts). */
 export function notFoundPage(c: Context) {
@@ -82,8 +68,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const summary = siteSummary(models);
     const view = await hosting();
     const { chatUrl } = siteConfig();
-    const modelLink = (x?: { m: ModelView; cfg: ConfigView }) => x && <a href={modelUrl(x.m, x.cfg)}>{x.m.name}</a>;
-    const withEngine = (x: { m: ModelView; cfg: ConfigView }) => <>{modelLink(x)} · {engineLabel(x.m.engine)}</>;
+    const withEngine = (x: { m: ModelView; cfg: ConfigView }) => <><a href={modelUrl(x.m, x.cfg)}>{x.m.name}</a> · {engineLabel(x.m.engine)}</>;
     const lead = summary.fastestChat;
 
     // The coding ranking leads once there is one; until then the speed tiles stand.
@@ -117,7 +102,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
             {summary.efficient && (
               <Tile label="Best chat efficiency" value={num(summary.efficient.metric.value)} unit="tok/J" note={withEngine(summary.efficient)} />
             )}
-            <Tile label="Benchmarked" value={String(summary.models)} unit={summary.models === 1 ? 'model' : 'models'} note={plural(summary.configs, 'config')} />
+            <Tile label="Benchmarked" value={String(summary.models)} unit={summary.models === 1 ? 'model' : 'models'} note={`${summary.configs} ${summary.configs === 1 ? 'config' : 'configs'}`} />
           </section>
         ) : (
           <section class="empty"><p>No published results yet.</p></section>
@@ -161,25 +146,19 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     // Coding is the default view, but an empty table helps nobody: fall back until it has rows.
     const tab = q.view === 'speed' || (q.view !== 'coding' && !coding) ? 'speed' : 'coding';
 
-    let rows: Row[] = q.all
-      ? models.flatMap((m) => m.configs.filter(hasSpeed).map((cfg) => toRow(m, cfg)))
-      : models.flatMap((m) => {
-          const cfg = bestConfig(m);
-          return cfg && hasSpeed(cfg) ? [toRow(m, cfg)] : [];
-        });
-    rows = rows.filter((r) => matches(r.m));
-
-    const sortCol = COLUMNS.find((col) => col.key === q.sort) ?? COLUMNS.find((col) => col.key === 'chat')!;
-    const dir = q.dir === 'asc' ? 1 : q.dir === 'desc' ? -1 : sortCol.numeric ? -1 : 1;
     const chatCol = COLUMNS.find((col) => col.key === 'chat')!;
-    const compare = (col: typeof sortCol, d: number, a: Row, b: Row): number => {
+    const sortCol = COLUMNS.find((col) => col.key === q.sort) ?? chatCol;
+    const dir = q.dir === 'asc' ? 1 : q.dir === 'desc' ? -1 : sortCol.numeric ? -1 : 1;
+    const compare = (col: typeof sortCol, d: number, a: ChatRow, b: ChatRow): number => {
       const va = col.value(a), vb = col.value(b);
       if (va == null || vb == null) return va == null && vb == null ? 0 : va == null ? 1 : -1;
       return (typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb))) * d;
     };
-    rows.sort((a, b) => compare(sortCol, dir, a, b) || compare(chatCol, -1, a, b));
+    const rows = chatRows(models.filter(matches))
+      .filter((r) => q.all || r.cfg === bestConfig(r.m))
+      .sort((a, b) => compare(sortCol, dir, a, b) || compare(chatCol, -1, a, b));
 
-    const rowLabel = (r: Row) => (q.all ? `${r.m.name} · ${r.cfg.name}` : r.m.name);
+    const rowLabel = (r: ChatRow) => (q.all ? `${r.m.name} · ${r.cfg.name}` : r.m.name);
     const byChat = rows.filter((r) => r.ch.decode).sort((a, b) => b.ch.decode!.value - a.ch.decode!.value);
     const chatBar: ChartSpec = {
       type: 'bar-h', unit: 't/s', xLabel: 'tokens / second',
@@ -311,9 +290,10 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
   app.get('/m/:slug', (c) => {
     const model = getModel(db, c.req.param('slug'));
     if (!model) return c.notFound();
-    const coding = board(contenders(getModels(db)));
+    const models = getModels(db);
+    const coding = board(contenders(models));
     const best = coding?.standings.find((s) => s.m.id === model.id);
-    const cfg = model.configs.find((x) => x.slug === (c.req.query('c') ?? best?.cfg.slug)) ?? bestConfig(model) ?? model.configs[0];
+    const cfg = model.configs.find((x) => x.slug === (c.req.query('c') ?? best?.cfg.slug)) ?? bestConfig(model);
     if (!cfg) return c.notFound();
     const ch = chatHeadline(cfg);
 
@@ -321,34 +301,20 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const differs = (k: string) => new Set(model.configs.map((x) => JSON.stringify(x.params[k] ?? null))).size > 1;
     const showVal = (v: unknown) => (v == null ? DASH : typeof v === 'object' ? JSON.stringify(v) : String(v));
 
-    const teleChart = (run: RunSummary, field: string, label: string, unit: string): ChartSpec => ({
-      type: 'line', unit, xLabel: 'seconds into run', yLabel: label,
-      series: [{ label, slot: 1, data: run.telemetry.map((s) => ({ x: s.t, y: field === 'vram_mb' ? s[field] / 1024 : s[field] })) }],
-    });
-    const teleCharts = (run: RunSummary, prefix: string) =>
-      run.telemetry.length > 1 && (
-        <div class="grid-2">
-          <Chart id={`${prefix}-power`} title="GPU power during the run" spec={teleChart(run, 'power_w', 'GPU power', 'W')} height={200} />
-          <Chart id={`${prefix}-vram`} title="VRAM during the run" spec={teleChart(run, 'vram_mb', 'VRAM', 'GB')} height={200} />
-        </div>
-      );
-
     // Every config of the same base model with a chat benchmark, on any engine: the like-for-like comparison.
-    const sameBase = getModels(db)
-      .filter((m) => m.base.slug === model.base.slug)
-      .flatMap((m) => m.configs.map((x) => ({ m, x, ch: chatHeadline(x) })))
+    const sameBase = chatRows(models.filter((m) => m.base.slug === model.base.slug))
       .filter((r) => r.ch.decode)
       .sort((a, b) => b.ch.decode!.value - a.ch.decode!.value);
     const engineChart: ChartSpec = {
       type: 'bar-h', unit: 't/s', xLabel: 'decode tokens / second',
-      categories: sameBase.map((r) => `${r.m.name} · ${r.x.name} · ${engineLabel(r.m.engine)}`),
-      links: sameBase.map((r) => modelUrl(r.m, r.x)),
+      categories: sameBase.map((r) => `${r.m.name} · ${r.cfg.name} · ${engineLabel(r.m.engine)}`),
+      links: sameBase.map((r) => modelUrl(r.m, r.cfg)),
       series: CHAT_COHORTS.map((method, i) => {
-        const pts = sameBase.map((r) => pick(r.x.chat, 'decode_tps', { method }));
+        const pts = sameBase.map((r) => pick(r.cfg.chat, 'decode_tps', method));
         return { label: methodLabel(method), slot: i + 1, data: pts.map((p) => p?.value ?? null), stddev: pts.map((p) => p?.stddev ?? null) };
       }),
     };
-    const anyAccept = CHAT_COHORTS.some((method) => pick(cfg.chat, 'spec_accept_len', { method }));
+    const anyAccept = CHAT_COHORTS.some((method) => pick(cfg.chat, 'spec_accept_len', method));
 
     return c.html(
       <Layout
@@ -433,8 +399,8 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
                   </tr>
                 </thead>
                 <tbody>
-                  {CHAT_COHORTS.filter((method) => pick(cfg.chat, 'decode_tps', { method })).map((method) => {
-                    const m = (key: string) => pick(cfg.chat, key, { method });
+                  {CHAT_COHORTS.filter((method) => pick(cfg.chat, 'decode_tps', method)).map((method) => {
+                    const m = (key: string) => pick(cfg.chat, key, method);
                     const decode = m('decode_tps');
                     return (
                       <tr>
@@ -469,7 +435,12 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
                 height={Math.max(180, sameBase.length * 56 + 80)}
               />
             )}
-            {teleCharts(cfg.chat, 'chart-chat')}
+            {cfg.chat.telemetry.length > 1 && (
+              <div class="grid-2">
+                <Chart id="chart-chat-power" title="GPU power during the run" spec={telemetryChart(cfg.chat, 'power_w', 'GPU power', 'W')} height={200} />
+                <Chart id="chart-chat-vram" title="VRAM during the run" spec={telemetryChart(cfg.chat, 'vram_mb', 'VRAM', 'GB')} height={200} />
+              </div>
+            )}
           </section>
         )}
 
@@ -478,11 +449,11 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
           <p class="muted">Not measured yet: perplexity and KL-divergence against a reference quant.</p>
         </section>
 
-        {(cfg.evalsQuick || cfg.evalsDeep) && (
+        {cfg.liveBench.length > 0 && (
           <section>
             <h2>LiveBench</h2>
             <p class="muted small">An older test that is no longer ranked. <a href="/methodology#livebench">What it measured</a></p>
-            <LiveBench cfg={cfg} />
+            <LiveBench runs={cfg.liveBench} />
           </section>
         )}
 
@@ -492,7 +463,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
             <table class="data">
               <thead><tr><th>Date</th><th>Kind</th><th>Engine build</th><th>Driver</th><th class="num">Duration</th><th>Flags</th></tr></thead>
               <tbody>
-                {cfg.history.map((r) => (
+                {getHistory(db, cfg.id).map((r) => (
                   <tr>
                     <td><a href={`/runs/${r.id}`}>{date(r.started_at)}</a></td>
                     <td>{runKind(r)}</td>
@@ -537,8 +508,8 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
             <h2>Every task</h2>
             <AttemptsTable run={run} />
             <div class="grid-2">
-              <Chart id="chart-run-power" title="GPU power during the run" subtitle="Average of every five minutes" spec={hoursChart(run, 'power_w', 'GPU power', 'W')} height={200} />
-              <Chart id="chart-run-temp" title="GPU temperature during the run" subtitle="Average of every five minutes" spec={hoursChart(run, 'temp_c', 'GPU temperature', '°C')} height={200} />
+              <Chart id="chart-run-power" title="GPU power during the run" subtitle="Average of every five minutes" spec={telemetryChart(run, 'power_w', 'GPU power', 'W')} height={200} />
+              <Chart id="chart-run-temp" title="GPU temperature during the run" subtitle="Average of every five minutes" spec={telemetryChart(run, 'temp_c', 'GPU temperature', '°C')} height={200} />
             </div>
           </>
         )}
@@ -563,7 +534,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
   return app;
 }
 
-const MetricTable = (props: { metrics: { key: string; method: string; n_prompt: number; n_gen: number; depth: number; value: number; stddev: number | null; n: number | null; unit: string }[] }) => (
+const MetricTable = (props: { metrics: MetricRow[] }) => (
   <div class="table-wrap">
     <table class="data">
       <thead><tr><th>Metric</th><th>Method</th><th class="num">Prompt</th><th class="num">Gen</th><th class="num">Depth</th><th class="num">Value</th><th class="num">± sd</th><th>Unit</th></tr></thead>
@@ -585,11 +556,14 @@ const MetricTable = (props: { metrics: { key: string; method: string; n_prompt: 
   </div>
 );
 
-/** A coding run's telemetry covers hours, as five-minute means. */
-const hoursChart = (run: RunSummary, field: string, label: string, unit: string): ChartSpec => ({
-  type: 'line', unit, xLabel: 'hours into the run', xUnit: 'h', yLabel: label,
-  series: [{ label, slot: 1, data: run.telemetry.map((s) => ({ x: s.t / 3600, y: s[field] })) }],
-});
+/** A chat benchmark takes minutes and a coding run hours, so the two count time differently. */
+const telemetryChart = (run: Run, field: string, label: string, unit: string): ChartSpec => {
+  const hours = run.kind === 'evals';
+  return {
+    type: 'line', unit, xLabel: hours ? 'hours into the run' : 'seconds into run', xUnit: hours ? 'h' : undefined, yLabel: label,
+    series: [{ label, slot: 1, data: run.telemetry.map((s) => ({ x: hours ? s.t / 3600 : s.t, y: field === 'vram_mb' ? s[field] / 1024 : s[field] })) }],
+  };
+};
 
 /** Where one config stands on the coding tasks. */
 const Coding = (props: { cfg: ConfigView; coding: Board | null }) => {
@@ -611,14 +585,14 @@ const Coding = (props: { cfg: ConfigView; coding: Board | null }) => {
 };
 
 /** One config's LiveBench results, and how they were measured. */
-const LiveBench = (props: { cfg: ConfigView }) => {
-  const results = [props.cfg.evalsQuick, props.cfg.evalsDeep].flatMap((run) => (run ? run.evals.map((e) => ({ run, e })) : []));
+const LiveBench = ({ runs }: { runs: Run[] }) => {
+  const cap = runs.map((run) => run.raw.cap?.cap_tokens).find((tokens) => tokens != null);
   return (
     <>
       <section class="tiles">
         <Tile
           label="Answer cap"
-          value={capText(props.cfg.evalsQuick?.cap_tokens ?? props.cfg.evalsDeep?.cap_tokens)}
+          value={cap == null ? DASH : `${num(cap, 0)} tokens`}
           note="per answer, thinking included"
         />
       </section>
@@ -636,16 +610,15 @@ const LiveBench = (props: { cfg: ConfigView }) => {
             </tr>
           </thead>
           <tbody>
-            {results.map(({ run, e }) => {
-              const v = liveBenchScores(run)[e.task];
-              const metric = (key: string) => pick(run, key, { method: e.task })?.value;
+            {runs.flatMap((run) => run.evals.map((e) => {
+              const metric = (key: string) => pick(run, key, e.task)?.value;
               return (
                 <tr>
                   <td>
                     {e.task}
                     <div class="muted small">{e.metric}</div>
                   </td>
-                  <td class="num">{v ? <>{num(v.value, 1)}<span class="muted small"> ± {num(v.stderr, 1)}</span></> : DASH}</td>
+                  <td class="num">{num(e.value * 100, 1)}{e.stderr != null && <span class="muted small"> ± {num(e.stderr * 100, 1)}</span>}</td>
                   <td class="num">{e.n_tasks != null ? `${e.n_tasks}${e.attempts_per_task && e.attempts_per_task > 1 ? ` × ${e.attempts_per_task}` : ''}` : DASH}</td>
                   <td class="num">{num(metric('eval_length_stops'), 0)}</td>
                   <td class="num">{num(metric('eval_seconds_per_task'), 0)}</td>
@@ -653,11 +626,11 @@ const LiveBench = (props: { cfg: ConfigView }) => {
                   <td><a href={`/runs/${run.id}`}>{date(run.started_at)}</a></td>
                 </tr>
               );
-            })}
+            }))}
           </tbody>
         </table>
       </div>
-      {(props.cfg.evalsQuick?.throttled || props.cfg.evalsDeep?.throttled) && (
+      {runs.some((run) => run.throttled) && (
         <p class="warn">⚠ An eval run hit throttling. Its scores still count, since the answer cap doesn't depend on speed; its timings may be slow.</p>
       )}
     </>
@@ -675,7 +648,7 @@ const EvalTable = (props: { evals: EvalRow[] }) => (
             <td>{e.metric}</td>
             <td class="num">{num(e.value * 100, 1)}%</td>
             <td class="num">{e.stderr != null ? `${num(e.stderr * 100, 1)}%` : DASH}</td>
-            <td class="num">{e.n_tasks ?? e.n_samples ?? DASH}</td>
+            <td class="num">{e.n_tasks ?? DASH}</td>
             <td class="num">{e.attempts_per_task ?? DASH}</td>
             <td>{e.harness ?? DASH}{e.harness_version ? ` ${e.harness_version}` : ''}</td>
             <td><code class="small">{e.subset_id ?? DASH}</code></td>

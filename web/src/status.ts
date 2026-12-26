@@ -39,7 +39,6 @@ export function modelProbe(url: string | undefined, fetchImpl: typeof fetch = fe
 }
 
 export type HostedRow = {
-  since: string | null;
   config_slug: string | null;
   config_name: string | null;
   model_slug: string | null;

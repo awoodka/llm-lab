@@ -1,8 +1,8 @@
 /** The Terminal-Bench ranking, worked out from the attempts alone. */
-import type { Attempt, ConfigView, ModelView, RunSummary } from './queries.ts';
+import type { Attempt, ConfigView, ModelView, Run } from './queries.ts';
 import { beats, likelyRange } from './scoring.ts';
 
-export type Contender = { m: ModelView; cfg: ConfigView; run: RunSummary };
+export type Contender = { m: ModelView; cfg: ConfigView; run: Run };
 
 export type Task = { id: string; category: string; difficulty: string };
 
@@ -37,7 +37,7 @@ export function contenders(models: ModelView[]): Contender[] {
   return models.flatMap((m) => m.configs.flatMap((cfg) => (cfg.coding ? [{ m, cfg, run: cfg.coding }] : [])));
 }
 
-const suiteOf = (run: RunSummary) => run.evals[0]?.subset_id ?? '';
+const suiteOf = (run: Run) => run.evals[0]?.subset_id ?? '';
 
 /** Ranks the runs of the newest suite. Only tasks that every one of them graded in every round count. */
 export function board(all: Contender[]): Board | null {

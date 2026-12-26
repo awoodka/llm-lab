@@ -1,7 +1,7 @@
 import type { Board, Standing, Task } from '../board.ts';
 import { tasksText, verdict } from '../board.ts';
 import { DASH, engineLabel, num } from '../format.ts';
-import type { Attempt, RunSummary } from '../queries.ts';
+import type { Attempt, Run } from '../queries.ts';
 
 const name = (s: Standing) => s.m.base.name;
 const percent = (share: number) => `${num(share * 100, 0)}%`;
@@ -120,7 +120,7 @@ function byCategory(tasks: Task[]): [string, Task[]][] {
 }
 
 /** Every try of one run, for its own page. */
-export const AttemptsTable = ({ run }: { run: RunSummary }) => (
+export const AttemptsTable = ({ run }: { run: Run }) => (
   <div class="table-wrap">
     <table class="data">
       <thead>

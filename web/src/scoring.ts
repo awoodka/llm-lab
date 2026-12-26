@@ -4,15 +4,6 @@
  * Pure functions only, so they can be unit-tested against the plan's vectors.
  */
 
-/** One LiveBench result in percent. */
-export type BenchScore = { value: number; stderr: number };
-
-/** Binomial standard error in percent, for a benchmark without one of its own. */
-export function binomialStderr(valuePercent: number, n: number): number {
-  const p = valuePercent / 100;
-  return Math.sqrt((p * (1 - p)) / n) * 100;
-}
-
 /** 95% over the three pairs that three models make. Same as CONFIDENCE in lab/src/lab/tbench/report.py. */
 const PAIR_CONFIDENCE = 0.983;
 
