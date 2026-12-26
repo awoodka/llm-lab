@@ -1,4 +1,5 @@
-// Mirror of lab/src/lab/schema.py (RunBundle). Bump SCHEMA_VERSION on both sides together.
+// The parts of lab/src/lab/schema.py's RunBundle that the site keeps; anything else in a bundle is dropped.
+// Bump SCHEMA_VERSION on both sides together.
 import { z } from 'zod';
 
 export const SCHEMA_VERSION = 3;
@@ -7,8 +8,9 @@ export const SCHEMA_VERSION = 3;
 export const CODING_TIER = 'terminal-bench';
 
 const num = z.number();
-const optNum = z.number().nullish();
-const optStr = z.string().nullish();
+const optNum = z.number().nullable().default(null);
+const optInt = z.number().int().nullable().default(null);
+const optStr = z.string().nullable().default(null);
 
 export const BaseModelInfo = z.object({
   slug: z.string(),
@@ -23,14 +25,12 @@ export const BaseModelInfo = z.object({
 export const ModelInfo = z.object({
   slug: z.string(),
   name: z.string(),
-  base: z.string(),
   engine: z.enum(['vllm', 'llama.cpp']),
   format: z.string(),
   quant: z.string(),
   bpw: optNum,
-  file_size_bytes: z.number().int().nullish(),
+  file_size_bytes: optInt,
   source_repo: optStr,
-  source_file: optStr,
   source_revision: optStr,
   notes: optStr,
 });
@@ -76,38 +76,24 @@ export const Metric = z.object({
   concurrency: z.number().int().default(1),
   value: num,
   stddev: optNum,
-  n: z.number().int().nullish(),
+  n: optInt,
   unit: z.string(),
-  samples: z.array(num).nullish(),
-});
-
-export const QualityRef = z.object({
-  base: z.string(),
-  ref_label: z.string(),
-  dataset: z.string(),
-  ctx: z.number().int(),
-  chunks: z.number().int(),
-  logits_sha: optStr,
+  samples: z.array(num).nullable().default(null),
 });
 
 export const EvalResult = z.object({
   task: z.string(),
   metric: z.string(),
-  filter: z.string().default('none'),
   /** Fraction (0-1); the site shows and scores it as a percentage. */
   value: num,
   stderr: optNum,
-  n_samples: z.number().int().nullish(),
-  limit_n: z.number().int().nullish(),
-  /** v1 field, kept for old rows; v2 runs send harness/harness_version instead. */
-  lm_eval_version: optStr,
-  gen_kwargs: z.record(z.string(), z.unknown()).default({}),
-  // schema v2: which harness produced this, over which pinned subset
+  n_samples: optInt,
+  // which harness produced this, over which pinned subset
   harness: optStr,
   harness_version: optStr,
   subset_id: optStr,
-  n_tasks: z.number().int().nullish(),
-  attempts_per_task: z.number().int().nullish(),
+  n_tasks: optInt,
+  attempts_per_task: optInt,
 });
 
 /** One graded try at one Terminal-Bench task. */
@@ -122,20 +108,20 @@ export const TaskAttempt = z.object({
   error: optStr,
   work_s: num,
   grade_s: num,
-  turns: z.number().int().nullish(),
-  summaries: z.number().int().nullish(),
+  turns: optInt,
+  summaries: optInt,
   gpu_j: optNum,
   prompt_tokens: z.number().int(),
-  cached_tokens: z.number().int().nullish(),
+  cached_tokens: optInt,
   completion_tokens: z.number().int(),
-  reasoning_tokens: z.number().int().nullish(),
+  reasoning_tokens: optInt,
   request_s: num,
   cap_hits: z.number().int().default(0),
 });
 
 export const RunRecord = z.object({
   id: z.string().uuid(),
-  kind: z.enum(['speed', 'quality', 'evals']),
+  kind: z.enum(['speed', 'evals']),
   tier: optStr,
   status: z.literal('ok'),
   started_at: z.string(),
@@ -144,15 +130,13 @@ export const RunRecord = z.object({
   cli_args: z.string(),
   throttled: z.boolean(),
   notes: optStr,
-  error: optStr,
   telemetry: z.array(z.record(z.string(), num)).default([]),
   raw: z.record(z.string(), z.unknown()).default({}),
-  published_at: optStr,
 });
 
 export const IngestBody = z.object({
   /** Older lab versions still publish: v1 speed runs, v2 LiveBench runs. Terminal-Bench is v3 (see the refinement below). */
-  schema_version: z.union([z.literal(1), z.literal(2), z.literal(SCHEMA_VERSION)]),
+  schema_version: z.literal([1, 2, SCHEMA_VERSION]),
   bundle_sha: z.string(),
   base_model: BaseModelInfo,
   model: ModelInfo,
@@ -161,7 +145,6 @@ export const IngestBody = z.object({
   engine_build: EngineBuild,
   run: RunRecord,
   metrics: z.array(Metric),
-  quality_ref: QualityRef.nullish(),
   eval_results: z.array(EvalResult).default([]),
   attempts: z.array(TaskAttempt).default([]),
 }).superRefine((b, ctx) => {
@@ -179,11 +162,11 @@ export const IngestBody = z.object({
 
 export type IngestBody = z.infer<typeof IngestBody>;
 
-export const HostedBody = z.object({
-  config_hash: z.string().nullable(),
-  /** Ignored: the chat link is site configuration (CHAT_URL). Still accepted from older lab versions. */
-  chat_url: z.string().nullish(),
-});
+/** `<model>/<config>`, as the lab names a config. */
+const Ref = z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/);
+
+/** Mirror of lab/src/lab/publish.py put_hosted(). The config needn't be published: the site names the model. */
+export const HostedBody = z.object({ ref: Ref });
 
 /** Mirror of lab/src/lab/publish.py put_pause(): benchmarks, evals and `lab serve` pause the hosted model;
  * `starting` reports a model that is loading (vLLM takes minutes to boot); `lab` is `lab mode lab`, with the
@@ -191,7 +174,7 @@ export const HostedBody = z.object({
 export const PauseBody = z.object({
   paused: z.boolean(),
   reason: z.enum(['bench', 'serve', 'evals', 'starting', 'lab']).nullable(),
-  ref: z.string().max(200).regex(/^[\w.-]+\/[\w.-]+$/).nullable(),
+  ref: Ref.nullable(),
   /** Same limit as MODE_REASON_MAX in lab/src/lab/cli.py. */
-  note: z.string().trim().min(1).max(80).nullish(),
+  note: z.string().trim().min(1).max(80).nullable().default(null),
 });

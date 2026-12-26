@@ -14,15 +14,14 @@ test('a v1 speed bundle is still accepted next to v2 evals', () => {
   assert.equal(ingest(db, evalsBundle(), false).status, 'created');
   const cfg = CONFIG(db);
   assert.ok(cfg.chat, 'speed run');
-  assert.ok(cfg.evalsQuick, 'quick evals run');
-  assert.equal(cfg.evalsDeep, null);
+  assert.deepEqual(cfg.liveBench.map((r) => r.tier), ['quick']);
 });
 
 test('eval results keep their harness and subset details', () => {
   const db = openDb(':memory:');
   ingest(db, bundle(), false);
   ingest(db, evalsBundle(), false);
-  const evals = CONFIG(db).evalsQuick!.evals;
+  const { evals } = CONFIG(db).liveBench[0];
   assert.equal(evals.length, 2);
   const a = evals.find((e) => e.task === 'bench_a')!;
   assert.equal(a.harness, 'lab');
@@ -37,11 +36,7 @@ test('quick and deep runs are kept per tier, not one latest evals run', () => {
   ingest(db, bundle(), false);
   ingest(db, evalsBundle({ tier: 'quick', startedAt: '2026-09-16T02:00:00Z' }), false);
   ingest(db, evalsBundle({ tier: 'deep', startedAt: '2026-09-17T02:00:00Z' }), false);
-  const cfg = CONFIG(db);
-  assert.equal(cfg.evalsQuick?.tier, 'quick');
-  assert.equal(cfg.evalsDeep?.tier, 'deep');
-  assert.equal(cfg.evalsQuick?.evals.length, 2);
-  assert.equal(cfg.evalsDeep?.evals.length, 1);
+  assert.deepEqual(CONFIG(db).liveBench.map((r) => [r.tier, r.evals.length]), [['quick', 2], ['deep', 1]]);
 });
 
 test('the newest run of a tier wins', () => {
@@ -52,7 +47,7 @@ test('the newest run of a tier wins', () => {
     runId: '99999999-1111-4222-8333-444444444444', sha: 'evals-quick-2', startedAt: '2026-09-18T02:00:00Z',
     scores: { bench_a: 0.31, bench_b: 0.5 },
   }), false);
-  const a = CONFIG(db).evalsQuick!.evals.find((e) => e.task === 'bench_a')!;
+  const a = CONFIG(db).liveBench[0].evals.find((e) => e.task === 'bench_a')!;
   assert.equal(a.value, 0.31);
 });
 
@@ -60,9 +55,7 @@ test('a throttled quick run is still returned', () => {
   const db = openDb(':memory:');
   ingest(db, bundle(), false);
   ingest(db, evalsBundle({ throttled: true }), false);
-  const cfg = CONFIG(db);
-  assert.ok(cfg.evalsQuick, 'throttled quick run is still returned');
-  assert.equal(cfg.evalsQuick?.throttled, true);
+  assert.deepEqual(CONFIG(db).liveBench.map((r) => r.throttled), [true]);
 });
 
 test('an evals run needs schema v2 and a known tier', () => {
@@ -87,7 +80,7 @@ test('each config keeps its own evals', () => {
   ingest(db, qwenBundle(), false);
   ingest(db, evalsBundle({ qwen: true, configHash: 'hash-qwen', configSlug: '64k-dflash2', sha: 'evals-qwen',
                           runId: 'cccccccc-dddd-4eee-8fff-000000000000', scores: { bench_a: 0.5, bench_b: 0.6 } }), false);
-  const value = (model: string) => getModel(db, model)!.configs[0].evalsQuick!.evals.find((e) => e.task === 'bench_a')!.value;
+  const value = (model: string) => getModel(db, model)!.configs[0].liveBench[0].evals.find((e) => e.task === 'bench_a')!.value;
   assert.equal(value(QWEN_MODEL), 0.5);
   assert.equal(value(MODEL), 0.24);
 });

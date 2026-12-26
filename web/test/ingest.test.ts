@@ -23,6 +23,20 @@ test('a config slug cannot be republished with different settings', () => {
   );
 });
 
+test('a later run brings the names and notes of its model and config up to date, and a config stays with its model', () => {
+  const db = openDb(':memory:');
+  const first = bundle();
+  ingest(db, { ...first, model: { ...first.model, notes: 'old' } }, false);
+  const later = bundle({ runId: '5f7c1f0e-8a3b-4c56-9d2e-0a1b2c3d4e5f', sha: 'sha-2' });
+  ingest(db, { ...later, model: { ...later.model, name: 'Renamed' }, config: { ...later.config, notes: 'new' } }, false);
+  const model = getModel(db, MODEL)!;
+  assert.deepEqual([model.name, model.notes, model.configs.map((c) => c.notes)], ['Renamed', null, ['new']]);
+
+  const moved = bundle({ runId: '6f7c1f0e-8a3b-4c56-9d2e-0a1b2c3d4e5f' });
+  assert.throws(() => ingest(db, { ...moved, model: { ...moved.model, slug: 'other' } }, false), /different model/);
+  assert.equal(getModel(db, 'other'), null, 'a refused bundle leaves nothing behind');
+});
+
 test('queries expose models, configs and chat-benchmark headline metrics', () => {
   const db = openDb(':memory:');
   ingest(db, bundle(), false);

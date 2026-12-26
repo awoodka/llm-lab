@@ -1,23 +1,25 @@
 import type { Child } from 'hono/jsx';
 import { raw } from 'hono/html';
+import { DASH } from '../format.ts';
+import type { Hardware, Run } from '../queries.ts';
 import { siteConfig } from '../site.ts';
 
 /** Compact chart description; public/charts.js turns it into a Chart.js config using CSS color tokens. */
 export type ChartSpec = {
-  type: 'bar-h' | 'line' | 'scatter';
+  type: 'bar-h' | 'line';
   unit: string;
   xLabel?: string;
   /** Unit of a line chart's x value in its tooltip. Seconds when left out. */
   xUnit?: string;
   yLabel?: string;
   categories?: string[];
-  links?: (string | null)[];
+  links?: string[];
   series: {
     label: string;
-    slot: number | 'muted';
-    data: (number | null)[] | { x: number; y: number; label?: string }[];
+    /** Which --series color. */
+    slot: number;
+    data: (number | null)[] | { x: number; y: number }[];
     stddev?: (number | null)[];
-    dim?: boolean;
   }[];
 };
 
@@ -79,13 +81,13 @@ export const Layout = (props: {
   );
 };
 
-export const Chart = (props: { id: string; title: string; subtitle?: string; spec: ChartSpec; height?: number }) => (
+export const Chart = (props: { id: string; title: string; subtitle?: string; spec: ChartSpec; height: number }) => (
   <figure class="chart">
     <figcaption>
       <h3>{props.title}</h3>
       {props.subtitle && <p class="muted">{props.subtitle}</p>}
     </figcaption>
-    <div class="chart-box" style={`height:${props.height ?? 280}px`}>
+    <div class="chart-box" style={`height:${props.height}px`}>
       <canvas data-chart={props.id} role="img" aria-label={props.title}></canvas>
     </div>
     <script
@@ -96,18 +98,27 @@ export const Chart = (props: { id: string; title: string; subtitle?: string; spe
   </figure>
 );
 
+/** One reading over a run. A chat benchmark takes minutes and a coding run hours, so the two count time differently. */
+export const telemetryChart = (run: Run, field: string, label: string, unit: string): ChartSpec => {
+  const hours = run.kind === 'evals';
+  return {
+    type: 'line', unit, xLabel: hours ? 'hours into the run' : 'seconds into run', xUnit: hours ? 'h' : undefined, yLabel: label,
+    series: [{ label, slot: 1, data: run.telemetry.map((s) => ({ x: hours ? s.t / 3600 : s.t, y: field === 'vram_mb' ? s[field] / 1024 : s[field] })) }],
+  };
+};
+
 export const Tile = (props: { label: string; value: string; unit?: string; note?: Child }) => (
   <div class="tile">
     <div class="tile-label">{props.label}</div>
     <div class="tile-value">
       {props.value}
-      {props.unit && props.value !== '—' && <span class="tile-unit"> {props.unit}</span>}
+      {props.unit && props.value !== DASH && <span class="tile-unit"> {props.unit}</span>}
     </div>
     {props.note && <div class="tile-note">{props.note}</div>}
   </div>
 );
 
-export const HardwareFooter = (props: { hardware: Record<string, any>[]; builds: Record<string, any>[] }) => (
+export const HardwareFooter = (props: Hardware) => (
   <>
     {props.hardware.map((h) => (
       <p>

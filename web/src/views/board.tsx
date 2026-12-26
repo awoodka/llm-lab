@@ -1,7 +1,6 @@
-import type { Board, Standing, Task } from '../board.ts';
-import { tasksText, verdict } from '../board.ts';
+import { tasksText, verdict, type Board, type Standing, type Task } from '../board.ts';
 import { DASH, engineLabel, num } from '../format.ts';
-import type { Attempt, RunSummary } from '../queries.ts';
+import type { Attempt, Run } from '../queries.ts';
 
 const name = (s: Standing) => s.m.base.name;
 const percent = (share: number) => `${num(share * 100, 0)}%`;
@@ -58,7 +57,7 @@ export const CodingBoard = (props: { board: Board; href: (s: Standing) => string
             <table class="data grid">
               <thead><tr><th>Task</th>{b.standings.map((s) => <th class="tries">{name(s)}</th>)}</tr></thead>
               <tbody>
-                {byCategory(b.split).map(([category, tasks]) => (
+                {[...Map.groupBy(b.split, (t) => t.category)].sort(([a], [z]) => a.localeCompare(z)).map(([category, tasks]) => (
                   <>
                     <tr class="group-row"><td colspan={b.standings.length + 1}>{sentence(category)}</td></tr>
                     {tasks.map((t) => (
@@ -113,14 +112,8 @@ const TaskList = ({ title, tasks }: { title: string; tasks: Task[] }) =>
     </details>
   );
 
-function byCategory(tasks: Task[]): [string, Task[]][] {
-  const out = new Map<string, Task[]>();
-  for (const t of tasks) out.set(t.category, [...(out.get(t.category) ?? []), t]);
-  return [...out].sort(([a], [b]) => a.localeCompare(b));
-}
-
 /** Every try of one run, for its own page. */
-export const AttemptsTable = ({ run }: { run: RunSummary }) => (
+export const AttemptsTable = ({ run }: { run: Run }) => (
   <div class="table-wrap">
     <table class="data">
       <thead>

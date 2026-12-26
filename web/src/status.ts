@@ -38,13 +38,8 @@ export function modelProbe(url: string | undefined, fetchImpl: typeof fetch = fe
   };
 }
 
-export type HostedRow = {
-  since: string | null;
-  config_slug: string | null;
-  config_name: string | null;
-  model_slug: string | null;
-  model_name: string | null;
-} | null;
+/** The chat model, once the site has a run of it. */
+export type HostedRow = { model_slug: string; model_name: string } | null;
 
 export type PauseRow = {
   paused: number;
@@ -60,7 +55,7 @@ export type PauseRow = {
 export const PAUSE_REASONS = ['bench', 'evals', 'serve'] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
 
-/** `starting` isn't a pause: the model is loading. vLLM takes minutes, and a probe alone would say offline. */
+/** `starting` isn't a pause: the model is loading. That can take minutes, and a probe alone would say offline. */
 export const STARTING_FRESH_MS = 20 * 60 * 1000;
 
 export type HostingView =

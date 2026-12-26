@@ -5,46 +5,28 @@ import { DatabaseSync } from 'node:sqlite';
 
 export type Db = DatabaseSync;
 
+/** Columns that came after their table. schema.sql only creates missing tables, so an older database gets them on opening. */
+const ADDED_COLUMNS = [
+  ['eval_results', 'harness', 'TEXT'],
+  ['eval_results', 'harness_version', 'TEXT'],
+  ['eval_results', 'subset_id', 'TEXT'],
+  ['eval_results', 'n_tasks', 'INTEGER'],
+  ['eval_results', 'attempts_per_task', 'INTEGER'],
+  ['hosted', 'ref', 'TEXT'],
+  ['hosted_pause', 'note', 'TEXT'],
+];
+
 export function openDb(path = process.env.DB_PATH ?? 'data/lab.db'): Db {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
   db.exec(readFileSync(new URL('./db/schema.sql', import.meta.url), 'utf8'));
-  migrate(db);
-  return db;
-}
-
-/** schema.sql only creates missing tables, so existing databases need their new columns added here. */
-export function migrate(db: Db): void {
-  const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (user_version < 2) migrateV2(db);
-  if (user_version < 3) {
-    tx(db, () => {
-      if (!columns(db, 'hosted_pause').has('note')) db.exec('ALTER TABLE hosted_pause ADD COLUMN note TEXT');
-      db.exec('PRAGMA user_version = 3');
-    });
-  }
-}
-
-function columns(db: Db, table: string): Set<string> {
-  return new Set((db.prepare(`PRAGMA table_info('${table}')`).all() as { name: string }[]).map((c) => c.name));
-}
-
-function migrateV2(db: Db): void {
-  tx(db, () => {
-    const have = columns(db, 'eval_results');
-    const v2Columns: [string, string][] = [
-      ['harness', 'TEXT'],
-      ['harness_version', 'TEXT'],
-      ['subset_id', 'TEXT'],
-      ['n_tasks', 'INTEGER'],
-      ['attempts_per_task', 'INTEGER'],
-    ];
-    for (const [name, type] of v2Columns) {
-      if (!have.has(name)) db.exec(`ALTER TABLE eval_results ADD COLUMN ${name} ${type}`);
+  for (const [table, column, type] of ADDED_COLUMNS) {
+    if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
-    db.exec('PRAGMA user_version = 2');
-  });
+  }
+  return db;
 }
 
 export function tx<T>(db: Db, fn: () => T): T {

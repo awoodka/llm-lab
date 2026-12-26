@@ -6,8 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { before, test } from 'node:test';
 import { createApiApp, createPagesApp } from '../src/app.ts';
 import { openDb } from '../src/db.ts';
-import { getPause } from '../src/queries.ts';
-import { assertNoLeaks, bundle, probe, TOKEN } from './fixtures.ts';
+import { getPause, getRun } from '../src/queries.ts';
+import { MODEL, assertNoLeaks, bundle, codingBundle, probe, TOKEN } from './fixtures.ts';
 
 const AUTH = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
 const JSON_ONLY = { 'content-type': 'application/json' };
@@ -78,13 +78,28 @@ test('a site database from before lab mode gains the note column', () => {
   assert.equal(getPause(db)?.note, null);
 });
 
-test('the hosted model shows on the site, and an old lab chat_url is ignored', async () => {
+test('a site database from before Terminal-Bench keeps its runs and takes coding runs', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'llmlab-')), 'lab.db');
+  const old = openDb(path);
+  await send(createApiApp(old), 'POST', '/api/ingest', bundle());
+  old.exec('DROP TABLE attempts'); // all that the schema of that version lacks
+  old.close();
+
+  const db = openDb(path);
+  const coding = codingBundle('a', () => true);
+  assert.equal((await send(createApiApp(db), 'POST', '/api/ingest', coding)).status, 200);
+  assert.equal(getRun(db, coding.run.id)?.attempts.length, 80);
+  assert.equal(getRun(db, bundle().run.id)?.metrics.length, bundle().metrics.length);
+});
+
+test('the site names the hosted model, even when it runs with a config that was never published', async () => {
   const db = openDb(':memory:');
   const api = createApiApp(db);
   await send(api, 'POST', '/api/ingest', bundle());
-  const put = await send(api, 'PUT', '/api/hosted', { config_hash: 'hash-a', chat_url: 'https://web.example-tailnet.ts.net:8443' });
-  assert.equal(put.status, 200);
-  const html = await (await createPagesApp(db, probe('up')).request('/')).text();
-  assert.match(html, /<strong>Online<\/strong> · <a href="\/m\/gemma-3-4b-it-w4a16\?c=default">Gemma 3 4B IT W4A16 · Default<\/a>/);
-  assertNoLeaks(html, '/');
+  assert.equal((await send(api, 'PUT', '/api/hosted', { ref: '../../etc/passwd' })).status, 400);
+  const home = async () => (await createPagesApp(db, probe('up')).request('/')).text();
+  assert.equal((await send(api, 'PUT', '/api/hosted', { ref: 'someone-elses/model' })).status, 200);
+  assert.match(await home(), /<strong>Online<\/strong><\/span>/, 'a model without a run stays unnamed');
+  assert.equal((await send(api, 'PUT', '/api/hosted', { ref: `${MODEL}/chat-only` })).status, 200);
+  assert.match(await home(), /<strong>Online<\/strong> · <a href="\/m\/gemma-3-4b-it-w4a16">Gemma 3 4B IT W4A16<\/a>/);
 });

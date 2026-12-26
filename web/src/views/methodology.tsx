@@ -1,12 +1,13 @@
 import { num } from '../format.ts';
+import type { Hardware } from '../queries.ts';
 
 /**
  * "How it's measured". Keep in step with the lab code: lab/src/lab/bench/http_chat.py (chat benchmark),
  * lab/src/lab/telemetry.py (sampling, throttle bits), lab/src/lab/gpu/hosted.py (clean start),
  * lab/src/lab/catalog.py (config hash), lab/src/lab/evals/cap.py (answer cap), lab/src/lab/tbench (coding tasks),
- * web/src/scoring.ts (ranking), lab/src/lab/evals/drivers/livebench.py.
+ * web/src/scoring.ts (ranking).
  */
-export const Methodology = (props: { hardware: Record<string, any>[]; builds: Record<string, any>[] }) => (
+export const Methodology = (props: Hardware) => (
   <article class="prose">
     <p class="crumb"><a href="/benchmarks">← Benchmarks</a></p>
     <h1>How it's measured</h1>

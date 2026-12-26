@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPagesApp } from '../src/app.ts';
-import { board, contenders, verdict } from '../src/board.ts';
+import { board, verdict } from '../src/board.ts';
 import { IngestBody } from '../src/contract.ts';
 import { openDb } from '../src/db.ts';
 import { getModels } from '../src/queries.ts';
@@ -14,7 +14,7 @@ function site(...bundles: Bundle[]) {
   const db = openDb(':memory:');
   for (const b of bundles) ingest(db, b, false);
   const app = createPagesApp(db, probe('up'));
-  return { board: () => board(contenders(getModels(db))), page: async (path: string) => { const r = await app.request(path); return { status: r.status, html: await r.text() }; } };
+  return { board: () => board(getModels(db)), page: async (path: string) => { const r = await app.request(path); return { status: r.status, html: await r.text() }; } };
 }
 
 const upTo = (n: number) => (task: number) => task <= n;
@@ -43,6 +43,12 @@ test('only tasks that every model was graded on count, and only runs of the same
   const other = site(codingBundle('a', upTo(40), { subset: 'older', startedAt: '2026-01-01T00:00:00Z' }), codingBundle('b', upTo(10))).board()!;
   assert.deepEqual(other.standings.map((s) => s.m.base.name), ['Model B']);
   assert.equal(site().board(), null);
+});
+
+test('a newer coding run counts even when it throttled and the older one did not', () => {
+  const older = { ...codingBundle('a', upTo(10), { startedAt: '2026-01-01T00:00:00Z' }), bundle_sha: 'older' };
+  older.run = { ...older.run, id: '99999999-1111-4222-8333-444444444444', throttled: false };
+  assert.equal(site(older, codingBundle('a', upTo(38))).board()!.standings[0].solved, 38);
 });
 
 test('the benchmarks page leads with the verdict and shows where the models differ', async () => {
