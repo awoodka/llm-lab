@@ -41,22 +41,14 @@ ANSWER_TIMEOUT_S = 60.0
 #: The child gets these and nothing else of ours: the environment can hold tokens and proxy settings.
 KEPT_ENV = ("HOME", "PATH", "LANG", "TMPDIR")
 
-#: Whose result it is, by the exception Harbor recorded once the agent had started. Before that nothing is the model's.
-#: "model" means the reward stands, and so it does for a name that isn't here: Harbor grades those too.
-OWNER: dict[str, Literal["model", "model_server", "environment", "interrupted"]] = {
-    # The agent used up its time or its context. Terminus summarises first, so the last two mean that failed too.
-    "AgentTimeoutError": "model",
-    "ContextLengthExceededError": "model",
-    "OutputLengthExceededError": "model",
-    # Harbor's error for any command that fails in the container: the agent broke its shell, tmux or the container.
-    "RuntimeError": "model",
-    # Raised while grading, so there is no reward and `_judge` asks why.
-    "TestsNeverRan": "model",
-    "VerifierTimeoutError": "model",
-    "RewardFileNotFoundError": "model",
-    "RewardFileEmptyError": "model",
-    "VerifierOutputParseError": "model",
-    "AddTestsDirError": "model",
+#: Exceptions that say nothing about the model, and what caused them. This is for a try whose agent had started: before
+#: that, nothing is the model's. A name that isn't here is the model's own result:
+#: - AgentTimeoutError, ContextLengthExceededError and OutputLengthExceededError: the agent used up its time or its
+#:   context. Terminus summarises first, so the last two mean that failed too.
+#: - RuntimeError: Harbor raises it for any command that fails in the container, so the agent broke its shell, tmux or
+#:   the container.
+#: - TestsNeverRan and the others raised while grading: there is no reward then, and `_judge` asks why.
+NOT_THE_MODELS: dict[str, Literal["model_server", "environment", "interrupted"]] = {
     # litellm, once its retries ran out: requests failed, so the model was never heard. A prompt too long for the
     # context isn't among them, Harbor turns that into ContextLengthExceededError. Nor is a reply the server
     # couldn't take apart, though it ends as InternalServerError: see `_judge`.
@@ -235,9 +227,8 @@ def _judge(spec: TaskSpec, ran: Ran, agent: AgentProxy, *, server_lost: bool, gp
     if not result.get("agent_execution"):
         return SetupFailed(cause="environment", error_type=error)
     malformed = error == "InternalServerError" and agent.ended_malformed
-    owner = "model" if malformed else OWNER.get(error, "model")
-    if owner != "model":
-        return SetupFailed(cause=owner, error_type=error)
+    if not malformed and (cause := NOT_THE_MODELS.get(error)):
+        return SetupFailed(cause=cause, error_type=error)
     if not result.get("verifier"):
         return SetupFailed(cause="environment", error_type=error)
 

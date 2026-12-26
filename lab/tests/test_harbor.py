@@ -4,7 +4,6 @@ import json
 import sys
 from datetime import UTC, datetime, timedelta
 
-import httpx
 import pytest
 
 from lab.tbench import harbor
@@ -126,6 +125,7 @@ def test_a_try_the_agent_never_started_is_the_environments_fault(attempt):
     never = finished("AgentSetupTimeoutError", agent_execution=None, verifier=None)
     assert attempt(never) == SetupFailed(cause="environment", error_type="AgentSetupTimeoutError")
 
+
 def test_harbor_that_writes_no_result_is_the_environments_fault(attempt):
     assert attempt(None) == SetupFailed(cause="environment")
 
@@ -143,8 +143,7 @@ def test_a_server_that_runs_but_fails_its_health_check_is_dead(attempt):
 
 
 def test_a_server_that_hangs_is_not_a_slow_model(attempt, monkeypatch):
-    impatient = httpx.post
-    monkeypatch.setattr(harbor.httpx, "post", lambda *a, timeout, **kw: impatient(*a, timeout=0.5, **kw))
+    monkeypatch.setattr(harbor, "ANSWER_TIMEOUT_S", 0.5)
     outcome = attempt(finished("AgentTimeoutError", 0.0), before=lambda s: setattr(s, "endless", True))
     assert outcome == SetupFailed(cause="model_server", error_type="AgentTimeoutError")
 
