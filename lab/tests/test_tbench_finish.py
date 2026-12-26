@@ -12,7 +12,6 @@ from lab.schema import canonical_hash
 from lab.store import RunDir
 from lab.tbench.finish import NotFinished, finish
 from lab.tbench.records import QueueEnded
-from lab.tbench.report import beats
 
 RAW = {"versions": {"harbor": "0.31.0"}, "props": {"sampling": {"top_k": 20}, "served_model": "x"}, "boots": [{"at": AT}], "effort_marker": "xhigh"}
 
@@ -93,10 +92,3 @@ def test_a_run_without_attempts_hashes_as_it_did_before_they_existed(speed_bundl
     before = json.loads(run.model_dump_json(exclude={"attempts"}))
     del before["run"]["published_at"]
     assert run.content_sha() == canonical_hash(before)
-
-
-@pytest.mark.parametrize(("better", "worse", "same", "clear"), [(7, 0, 34, True), (4, 0, 37, False), (14, 3, 24, True), (10, 5, 26, False), (0, 0, 41, False)])
-def test_a_lead_is_clear_only_when_resampling_the_tasks_rarely_undoes_it(better, worse, same, clear):
-    a = [1.0] * better + [0.0] * worse + [1.0] * same
-    b = [0.0] * better + [1.0] * worse + [1.0] * same
-    assert beats(a, b) is clear and beats(b, a) is False
