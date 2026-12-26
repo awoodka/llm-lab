@@ -73,6 +73,13 @@ def test_only_the_listed_raw_fields_are_published(ended):
     assert "boots" in rd.load().run.raw, "the rest stays in the local record"
 
 
+def test_an_old_livebench_run_still_publishes_all_it_recorded(speed_bundle, tmp_path):
+    raw = {"cap": {"cap_tokens": 32768, "ctx": 65536}, "progress": {"livebench-lite": {"done": 50, "planned": 50}}}
+    rd = RunDir(tmp_path)
+    rd.save(speed_bundle(kind="evals", tier="quick", raw=raw))
+    assert payload(rd)["run"]["raw"] == raw
+
+
 def test_a_queue_that_has_not_ended_or_graded_too_little_is_refused(ended, tmp_path):
     with pytest.raises(NotFinished, match="not ended"):
         finish(*ended(lambda ref, t, n: True, end=False))

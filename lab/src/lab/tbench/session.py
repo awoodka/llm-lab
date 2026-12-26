@@ -22,7 +22,6 @@ from lab.engines.base import Engine, ServerDialect, get_engine
 from lab.engines.process import ServerProcess
 from lab.evals.cap import Cap
 from lab.evals.proxy import AllowanceProxy
-from lab.evals.runner import EVAL_PORT, TELEMETRY_INTERVAL_S
 from lab.store import RunDir
 from lab.tbench import harbor, state
 from lab.tbench.effort import check_xhigh
@@ -31,6 +30,8 @@ from lab.tbench.records import Plan
 from lab.telemetry import Telemetry
 
 TIER = "terminal-bench"
+EVAL_PORT = 8082
+TELEMETRY_INTERVAL_S = 10.0  # not ten a second, the default: a step runs for hours
 
 
 class BootError(RuntimeError):

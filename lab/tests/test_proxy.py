@@ -17,10 +17,7 @@ import pytest
 from lab.catalog import VllmParams
 from lab.engines.vllm import VllmDialect
 from lab.evals.cap import CAP_TOKENS, Cap
-from lab.evals.drivers.base import Outcome, Task
 from lab.evals.proxy import AllowanceProxy
-from lab.evals.registry import Benchmark
-from lab.evals.runner import EvalSession
 
 QWEN = Cap(ctx=65536)
 
@@ -269,44 +266,6 @@ def test_a_count_the_server_disagrees_with_is_logged_not_trusted(proxy, upstream
     line = json.loads((tmp_path / "requests.jsonl").read_text().splitlines()[-1])
     assert line["count_mismatch"] is True
     assert (line["prompt_tokens"], line["server_prompt_tokens"]) == (100, 101)
-
-
-class EchoDriver:
-    key = "demo"
-
-    def grade(self, task: Task, answer: str) -> Outcome:
-        return Outcome(score=float(answer == task.answer), extracted=answer)
-
-
-class GenerousDriver:
-    key = "demo"
-
-    def grade(self, task: Task, answer: str) -> Outcome:
-        return Outcome(score=1.0)
-
-
-DEMO = Benchmark("demo", "Demo", "quick", 1, "accuracy")
-
-
-def test_the_runner_keeps_the_reply_it_graded_and_the_allowance_it_was_given(proxy, upstream, monkeypatch):
-    monkeypatch.setattr("lab.evals.runner.get_driver", lambda key: EchoDriver())
-    session = EvalSession(proxy, checkpoint=None, model_name="m", deadline=None, request_timeout=30)
-    task = Task(id="demo/1", messages=[{"role": "user", "content": " ".join(["word"] * 100)}], answer="maybe \\boxed{70}")
-    record, reply = session.answer(DEMO, task, 1)
-
-    assert reply == {"reasoning": "maybe \\boxed{70}", "content": "\\boxed{12}"}, "the transcript holds both"
-    assert record.reasoning_tokens == 7, "the server's count"
-    assert (record.extracted, record.score) == ("\\boxed{12}", 0.0), "only the answer is graded, never the thinking"
-    assert record.prompt_tokens == 100
-    assert record.allowance == upstream.seen[-1]["max_tokens"], "the size that was enforced, not a recomputation"
-
-
-def test_an_answer_cut_off_by_the_cap_scores_zero_whatever_the_grader_says(upstream, dialect, monkeypatch, tmp_path):
-    monkeypatch.setattr("lab.evals.runner.get_driver", lambda key: GenerousDriver())
-    task = Task(id="demo/1", messages=[{"role": "user", "content": "word"}], answer="")
-    with AllowanceProxy(upstream.url, Cap(ctx=65536, tokens=6), dialect=dialect, log_path=tmp_path / "r.jsonl") as proxy:
-        record, _ = EvalSession(proxy, checkpoint=None, model_name="m", deadline=None, request_timeout=30).answer(DEMO, task, 1)
-    assert (record.finish_reason, record.score, record.allowance) == ("length", 0.0, 6)
 
 
 def test_the_turns_of_one_task_share_a_cache_scope_and_other_tasks_do_not(proxy, upstream):
