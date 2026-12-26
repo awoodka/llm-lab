@@ -49,7 +49,7 @@ def _fake_gpu(monkeypatch, calls, *, active=True, report_error=False):
         calls.append("lock")
         yield
 
-    def fake_put_pause(paused, reason=None, ref=None):
+    def fake_put_pause(paused, reason=None, ref=None, note=None):
         calls.append(("pause", paused, reason, ref))
         if report_error:
             raise RuntimeError("site exploded")
@@ -105,7 +105,7 @@ def test_power_limit_refusal_leaves_the_hosted_model_alone(monkeypatch):
 def test_check_power_limit(monkeypatch, limit, env, ok):
     from lab.gpu import power
 
-    monkeypatch.setattr(power, "enforced_power_limit_w", lambda gpu_index=0: limit)
+    monkeypatch.setattr(power, "enforced_power_limit_w", lambda: limit)
     if env:
         monkeypatch.setenv("LAB_MAX_POWER_W", env)
     else:

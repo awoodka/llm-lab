@@ -43,7 +43,7 @@ def calls(tmp_path, monkeypatch):
     monkeypatch.setattr(hosted, "stop_hosted", lambda: calls.append("stop"))
     monkeypatch.setattr(hosted, "wait_gpu_idle", lambda: None)
     monkeypatch.setattr(publish, "put_hosted", lambda config_hash: calls.append("put_hosted"))
-    monkeypatch.setattr(publish, "put_pause", lambda paused, reason=None, ref=None: calls.append(("pause", paused, reason, ref)))
+    monkeypatch.setattr(publish, "put_pause", lambda paused, reason=None, ref=None, note=None: calls.append(("pause", paused, reason, ref)))
     return calls
 
 

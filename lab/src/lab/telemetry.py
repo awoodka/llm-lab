@@ -5,7 +5,6 @@ cumulative counter (exact), not from integrating power samples.
 """
 
 import json
-import os
 import shutil
 import threading
 import time
@@ -25,23 +24,7 @@ CGROUP = "/sys/fs/cgroup"
 def vram_used_mb(h) -> float:
     """VRAM used by processes. NVML's v1 struct counts ~450 MiB of driver-reserved memory as used;
     v2 reports it separately (matches nvidia-smi)."""
-    try:
-        return pynvml.nvmlDeviceGetMemoryInfo(h, version=pynvml.nvmlMemory_v2).used / 2**20
-    except (pynvml.NVMLError, AttributeError, TypeError):
-        return pynvml.nvmlDeviceGetMemoryInfo(h).used / 2**20
-
-
-def _clock_reasons(h) -> int:
-    fn = getattr(pynvml, "nvmlDeviceGetCurrentClocksEventReasons", None) or pynvml.nvmlDeviceGetCurrentClocksThrottleReasons
-    return fn(h)
-
-
-def _gfx_clock_mhz(h) -> float | None:
-    """Current graphics clock, to confirm the host's clock ceiling (nvidia-smi -lgc) held during a run."""
-    try:
-        return float(pynvml.nvmlDeviceGetClockInfo(h, pynvml.NVML_CLOCK_GRAPHICS))
-    except pynvml.NVMLError:
-        return None
+    return pynvml.nvmlDeviceGetMemoryInfo(h, version=pynvml.nvmlMemory_v2).used / 2**20
 
 
 def _read_int(path: str) -> int | None:
@@ -83,7 +66,6 @@ class Phase:
 @dataclass
 class Telemetry:
     interval_s: float = 0.1
-    gpu_index: int = 0
     watch_pid: int | None = None
     #: Where samples go instead of `samples`, one line each as they are taken: a run of days loses nothing to a
     #: crash and holds nothing in memory. `summary()` still covers every sample; `downsampled()` is then empty.
@@ -93,17 +75,13 @@ class Telemetry:
 
     def __post_init__(self):
         pynvml.nvmlInit()
-        self._h = pynvml.nvmlDeviceGetHandleByIndex(self.gpu_index)
+        self._h = pynvml.nvmlDeviceGetHandleByIndex(0)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._peak_fd: int | None = None
         self._n = self._n_power_capped = self._reasons = 0
         self._max: dict[str, float] = {}
-        self.vram_baseline_mb = self._vram_mb()
+        self.vram_baseline_mb = vram_used_mb(self._h)
         self.ram_baseline_mb = (_read_int(f"{CGROUP}/memory.current") or 0) / 2**20
-
-    def _vram_mb(self) -> float:
-        return vram_used_mb(self._h)
 
     def _energy_mj(self) -> int:
         return pynvml.nvmlDeviceGetTotalEnergyConsumption(self._h)
@@ -112,17 +90,8 @@ class Telemetry:
         """The GPU's lifetime energy counter. Two readings give what was used between them."""
         return self._energy_mj() / 1000
 
-    def gpu_temp_c(self) -> int:
-        return pynvml.nvmlDeviceGetTemperature(self._h, pynvml.NVML_TEMPERATURE_GPU)
-
     # -- lifecycle -------------------------------------------------------------
     def start(self) -> "Telemetry":
-        # Per-fd cgroup peak reset (kernel >= 6.12): reads from this fd report peak since the write.
-        try:
-            self._peak_fd = os.open(f"{CGROUP}/memory.peak", os.O_RDWR)
-            os.write(self._peak_fd, b"reset")
-        except OSError:
-            self._peak_fd = None
         self._t_start = time.monotonic()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -139,10 +108,6 @@ class Telemetry:
 
     def __exit__(self, *exc):
         self.stop()
-
-    def elapsed(self) -> float:
-        """Seconds since start(), on the same clock as sample["t"]."""
-        return time.monotonic() - self._t_start
 
     def phase(self, name: str) -> None:
         self.end_phase()
@@ -165,15 +130,15 @@ class Telemetry:
         h = self._h
         s = {
             "t": time.monotonic() - self._t_start,
-            "vram_mb": self._vram_mb(),
+            "vram_mb": vram_used_mb(self._h),
             "power_w": pynvml.nvmlDeviceGetPowerUsage(h) / 1000,
-            "temp_c": float(self.gpu_temp_c()),
+            "temp_c": float(pynvml.nvmlDeviceGetTemperature(h, pynvml.NVML_TEMPERATURE_GPU)),
             "util": float(pynvml.nvmlDeviceGetUtilizationRates(h).gpu),
-            "reasons": float(_clock_reasons(h)),
+            "reasons": float(pynvml.nvmlDeviceGetCurrentClocksEventReasons(h)),
             "ram_mb": (_read_int(f"{CGROUP}/memory.current") or 0) / 2**20,
+            # Confirms that the host's clock ceiling (nvidia-smi -lgc) held during a run.
+            "clock_mhz": float(pynvml.nvmlDeviceGetClockInfo(h, pynvml.NVML_CLOCK_GRAPHICS)),
         }
-        if (clock := _gfx_clock_mhz(h)) is not None:
-            s["clock_mhz"] = clock
         if self.watch_pid and (rss := _proc_kb(f"/proc/{self.watch_pid}/status", "VmRSS")) is not None:
             s["proc_rss_mb"] = rss / 1024
         return s
@@ -198,25 +163,12 @@ class Telemetry:
             f.write(json.dumps(line) + "\n")
 
     # -- results ---------------------------------------------------------------
-    def phase_samples(self, name: str) -> list[dict[str, float]]:
-        ph = next((p for p in self.phases if p.name == name), None)
-        if not ph:
-            return []
-        t0, t1 = ph.t0 - self._t_start, (ph.t1 or time.monotonic()) - self._t_start
-        return [s for s in self.samples if t0 <= s["t"] <= t1]
-
     def summary(self) -> dict:
-        ram_peak = None
-        if self._peak_fd is not None:
-            os.lseek(self._peak_fd, 0, 0)
-            ram_peak = int(os.read(self._peak_fd, 64).split()[0]) / 2**20
-            os.close(self._peak_fd)
-            self._peak_fd = None
         return {
             "vram_baseline_mb": self.vram_baseline_mb,
             "vram_peak_mb": self._max.get("vram_mb", 0.0),
             "ram_baseline_mb": self.ram_baseline_mb,
-            "ram_peak_mb": max(ram_peak or 0.0, self._max.get("ram_mb", 0.0)),
+            "ram_peak_mb": self._max.get("ram_mb", 0.0),
             "proc_rss_peak_mb": self._max.get("proc_rss_mb", 0.0),
             "temp_max_c": self._max.get("temp_c", 0.0),
             "power_max_w": self._max.get("power_w", 0.0),
