@@ -1,29 +1,17 @@
 # llm-lab
 
-Benchmark local LLMs on one GPU, score what they can actually do, and publish the results to a read-only showcase
+Benchmark local LLMs on one GPU, score how well they code, and publish the results to a read-only showcase
 site. It runs **[Local Inference](https://localinference.alexwoodka.com)**: one RTX 3090 at its stock 350 W, that also
 hosts a private chat, with every setting behind every number on the page.
 
-- `lab/`: a Python CLI (`lab`) for the GPU host. It keeps the model and config catalog, runs speed benchmarks and
-  capability evals, owns the GPU lock and the hosted chat model, and publishes runs.
+- `lab/`: a Python CLI (`lab`) for the GPU host. It keeps the model and config catalog, runs the coding benchmark and
+  the speed test, owns the GPU lock and the hosted chat model, and publishes runs.
 - `web/`: the site, Node/TypeScript (Hono + SQLite), for a separate web host, with its deploy scripts in
   `web/deploy/`. It has two listeners: public pages, and a publishing API that only the tailnet can reach.
 
 A **model** is a base model plus a quant (two quants of Qwen3.8 27B are different models). A **config** is one set
 of runtime settings for a model (context, KV-cache pool, speculative decoding and so on), referenced as
-`<model>/<config>`. A **run** is one benchmark or eval sitting; it stays local until you publish it.
-
-## Current work: what the vLLM stack buys on this card
-
-The lab is being reworked around one engine and one benchmark. Every model runs on vLLM, set up for a single user,
-and quality is measured with LiveBench v1, which runs locally against the model's own server. The first comparison is
-a plain W4A16 quant of Qwen3.8 27B, then the same quant with DFlash2, then the hosted fast variant: speed from
-`lab bench`, quality from `lab eval`, plotted against each other. [docs/plan.md](docs/plan.md) has the decisions,
-the steps and their status.
-
-LiveBench is registered as `lab eval`'s one benchmark, with its grader and a fixed answer cap in place. The
-calibration run that sets the cap and the comparison runs haven't been done yet. The earlier thinking-levers work
-lives on in the [fork](https://github.com/awoodka/qwen38-27b-rtx3090) and in `lab runs thinking` and `lab runs markers`.
+`<model>/<config>`. A **run** is one benchmark of one config; it stays local until you publish it.
 
 ## Workflow
 
@@ -38,9 +26,8 @@ uv run lab config show qwen3.8-27b-w4a16-autoround-fast/32k --cmd
 # tinker interactively (pauses the hosted model; Ctrl-C resumes it)
 uv run lab serve qwen3.8-27b-w4a16-autoround-fast/32k --host 0.0.0.0
 
-# benchmark and score → inspect → publish
+# measure chat speed → inspect → publish (the coding benchmark has its own section below)
 uv run lab bench qwen3.8-27b-w4a16-autoround-fast/32k
-uv run lab eval qwen3.8-27b-w4a16-autoround-fast/32k
 uv run lab runs ls --unpublished
 uv run lab publish <run-dir-name-or-id>
 
@@ -60,19 +47,19 @@ they run. **Lab** keeps chat off for training and other work of your own. In lab
   hosted unit is disabled). `lab hosted start` and `lab promote` refuse and point at `lab mode hosting`.
 - The homepage says "Chat is off: <reason>" for as long as lab mode lasts. The recover timer repeats that report every
   two minutes, in case the site missed it.
-- `lab bench`, `lab eval` and `lab serve` still work; they leave chat off when they finish.
+- `lab bench` and `lab serve` still work; they leave chat off when they finish.
 - Run your own GPU work under `state/gpu.lock`, through `lab gpu run --label <name> -- <command>` (it also checks the
   power cap and waits for empty VRAM) or `flock -n lab/state/gpu.lock <command>`. The lock is what keeps a lab job
   and your script off the card at once, and `lab mode hosting` refuses while it is held, because the chat unit can't
   start until the lock is free.
 
 Guarantees:
-- Every knob is rendered explicitly as a launcher variable, so engine defaults never leak into results.
+- A run records the exact launch command and the engine build behind it.
 - Configs are hash-locked: the site refuses a config slug that is republished with different settings.
 - GPU jobs take `state/gpu.lock`, stop the hosted model, wait for idle VRAM and a GPU below 45 °C, then restart the hosted model afterwards, even after a crash: `lab-recover.timer` puts chat back within two minutes. In lab mode they leave it off.
 - Lab mode persists in `state/mode.json` until `lab mode hosting`, and both `lab mode` commands converge when repeated.
 - GPU work refuses to start while the card's enforced power limit is above `LAB_MAX_POWER_W` (350 W by default, the 3090's stock limit).
-- A tier that runs for hours survives the terminal that started it: `lab eval` treats a dropped connection like Ctrl-C, saving its checkpoint and handing chat back, and resumes with `--resume`.
+- A dropped connection ends a GPU job the way Ctrl-C does: the model's server stops and chat comes back.
 - While a benchmark or `lab serve` has the GPU, the homepage shows the chat as paused and names the model. The report is best effort and never slows a benchmark: the site probes the model's health itself.
 - Published data names files, never paths or tailnet addresses: `lab publish` refuses a bundle that contains one.
 - Nothing public can write. The site's pages and its publishing API are separate listeners, and only the pages are reachable through Caddy.
@@ -91,39 +78,68 @@ The chat is [Open WebUI](https://github.com/open-webui/open-webui) with no login
 gate, Caddy refuses requests without Access's header, and `check-public.sh` cuts Open WebUI off from Caddy if the chat
 ever stops redirecting to Access. The tailnet is plumbing only; nothing public points into it.
 
-## Engine
+## Engines
 
-The engine is vLLM, through a **pinned clone of
-[syv-ai/qwen38-27b-rtx3090](https://github.com/syv-ai/qwen38-27b-rtx3090)**: patched vLLM 0.28.0 with a W4A16
-AutoRound checkpoint and a DFlash2 draft model, which serves Qwen3.8 27B at 146 t/s of chat generation. Its fork,
-**[awoodka/qwen38-27b-rtx3090](https://github.com/awoodka/qwen38-27b-rtx3090)**, adds opt-in levers that steer how
-Qwen3.8 spends its thinking.
+A config says how its model is started, in one of three ways:
+
+| `params` has | Starts | Used for |
+|---|---|---|
+| `launcher` | the Qwen3.8 launcher of a pinned vLLM checkout | Qwen3.8 27B |
+| `script` | another project's own start script, from one pinned commit | Qwen4 35B on vLLM, Muse Glimmer 1.5 30B on llama.cpp |
+| neither | a plain `vllm serve` that the lab renders itself | any other model |
+
+`lab config show <ref> --cmd` prints the command. `lab doctor` checks every config's checkout and weights.
+
+### The pinned vLLM checkout
+
+It is a clone of [syv-ai/qwen38-27b-rtx3090](https://github.com/syv-ai/qwen38-27b-rtx3090): patched vLLM 0.28.0 with a
+W4A16 AutoRound checkpoint and a DFlash2 draft model.
 
 ```
 ~/qwen-serving -> ~/qwen-serving-bae2023      the pin; an upgrade is a NEW clone, venv and config slug, then a symlink flip
   venv/                                       its own uv venv (Python 3.12); the GPU host itself stays free of torch
   single-user/start_qwen.sh                   the Qwen3.8 launcher; the lab sets every knob as an env var
   models/ -> <models disk>/qwen-serving/models  the W4A16 weights and the DFlash2 draft
-~/qwen-serving-<sha7>                         another pinned commit's own clone and venv, e.g. the fork
+~/qwen-serving-<sha7>                         another pinned commit's own clone and venv
 ```
 
 - A config pins `launcher_commit`. `lab doctor` checks the pin, the patch series, the weights, the draft and the CUDA
   toolkit; a checkout that has drifted, or that grew an `api_key.txt`, refuses to start.
 - The pin also picks the checkout: `~/qwen-serving-<sha7>` when it exists and isn't what `~/qwen-serving` already
-  points at, else `~/qwen-serving`, so the hosted config's command line never changes. `LAB_QWEN_SERVING` pins one
-  checkout for everything. A run records its checkout's GitHub origin as `launcher_repo`, so a fork's runs say so,
-  and `lab doctor` checks every pinned checkout.
+  points at, else `~/qwen-serving`. `LAB_QWEN_SERVING` pins one checkout for everything. A run records its checkout's
+  GitHub origin as `launcher_repo`, so a fork's runs say so.
 - The launcher binds `0.0.0.0` by default, so the lab always passes `HOST`. It never sends an API key.
 - `CUDA_HOME` is part of the launch environment: flashinfer JIT-compiles kernels on a config's first boot, and through
   the `/usr/bin/nvcc` symlink it would look for CUDA headers in `/usr` and fail. Override with `LAB_CUDA_HOME`.
 - The first boot of a config compiles for a few minutes; later boots take about a minute. Never wipe
-  `~/.cache/vllm/torch_compile_cache` or `~/.cache/flashinfer` — an env change already recompiles what it must.
-- VRAM is preallocated (`gpu_util`, a fixed KV pool), so the card must be empty before boot. `lab gpu run` takes the
-  lock, pauses chat, runs a command in its own process group and restores chat afterwards.
+  `~/.cache/vllm/torch_compile_cache` or `~/.cache/flashinfer`: an env change already recompiles what it must.
+- VRAM is preallocated (`gpu_util`, a fixed KV pool), so the card must be empty before boot.
+
+### A project's own start script
+
+```yaml
+params:
+  repo: NevermindNilas/glimmer-turbo              # GitHub owner/name, recorded with each run
+  commit: d5837e4df34aa265ec292a3c0cb5f7c82d5e4c98
+  checkout: glimmer-turbo-d5837e4                 # in the home directory
+  script: run.sh                                  # gets PORT from the environment and extra_args as arguments
+  stamp: llama.cpp/.glimmer-turbo                 # a file its installer leaves in the engine it patched
+  weights_env: MODELS                             # the variable it reads the weights directory from
+  ctx_env: CTX                                    # and the context length
+  ctx: 262144
+  extra_args: [--cache-ram, '0']
+```
+
+The script picks its own flags, and `env` and `extra_args` add to them. The launch is refused if the checkout isn't at
+its commit or has local changes. The script starts with a clean environment, so nothing from your shell reaches it.
+
+These setups answer one request at a time. For the hosted chat that means Open WebUI's title, tag and follow-up requests
+wait in line with your next message. Muse's chat config, `256k-dflash-chat`, keeps a prompt cache in host memory, so the
+conversation isn't read again after each of them.
 
 ### Any model: plain `vllm serve`
 
-A config without a `launcher` is a plain `vllm serve` that the lab renders itself. It runs the `vllm` of the pinned
+A config with neither key is a plain `vllm serve` that the lab renders itself. It runs the `vllm` of the pinned
 checkout's venv (`launcher_commit` picks the checkout, as above), so every model shares one patched vLLM. Every flag
 is rendered from the config, so vLLM's defaults never leak in. The single-user defaults are 4 slots, because Open
 WebUI sends title and tag requests beside the chat, and prefix caching on. `ctx` and `gpu_util` have no default.
@@ -143,22 +159,17 @@ params:
   max_lora_rank: 16
 ```
 
-`lab config show <ref> --cmd` prints the command. Each adapter is served beside the base under its own id, so the chat
-picks a fine-tune by name. An adapter's `sha256` is part of the config hash, the way the weights' revision is, and the
-launch refuses an adapter whose bytes differ or whose rank is above `max_lora_rank`. LoRA is on this path only; the
-Qwen3.8 launcher's DFlash2 path has not been tried with adapters. `lab bench` still expects one served id, so it
-refuses a config with adapters.
+Each adapter is served beside the base under its own id, so the chat picks a fine-tune by name. An adapter's `sha256` is
+part of the config hash, the way the weights' revision is, and the launch refuses an adapter whose bytes differ or whose
+rank is above `max_lora_rank`. LoRA is on this path only; the Qwen3.8 launcher's DFlash2 path has not been tried with
+adapters. `lab bench` still expects one served id, so it refuses a config with adapters.
 
-```sh
-uv run lab bench qwen3.8-27b-w4a16-autoround-fast/64k-dflash2
-uv run lab promote qwen3.8-27b-w4a16-autoround-fast/64k-dflash2    # rolls back on its own if it never gets healthy
-```
+### Changing the chat model
 
-Then set the default model in Open WebUI (Admin → Settings → Models) so new chats use it.
+`lab promote <ref>` stops the old model, starts the new one, and tells the site. If the new one never gets healthy, the
+old one comes back. Open WebUI offers whatever model is hosted, so leave its default model unset.
 
-**Rollback:** `lab promote` the previous config and reset Open WebUI's
-default model; for the serving stack itself, point `~/qwen-serving` back at the previous clone; `lab unpublish <run>`
-removes published numbers.
+To go back, `lab promote` the previous config. `lab unpublish <run>` removes published numbers.
 
 ## Speed
 
@@ -167,60 +178,44 @@ time, a discarded warmup and then a sampled and a greedy cohort, 1024 tokens eac
 content delta; TPOT spreads first-to-last delta over the server's token count, never over chunks, because speculative
 decoding packs several tokens into one. Every request must be cold, so each gets a fresh `cache_salt`.
 
-## Capability evals
+A model whose thinking can't be turned off, such as Muse Glimmer 1.5, can't take this test.
+
+## The coding benchmark
+
+The one quality benchmark is **[Terminal-Bench](https://www.tbench.ai) 2.1**. A model gets a Linux container, a terminal
+and a job to do, and the task's own tests decide whether it is solved. The site's
+[methodology page](https://localinference.alexwoodka.com/methodology) explains the tasks, the rules and the ranking.
 
 ```sh
-scripts/setup-livebench.sh                                          # once: LiveBench's grader venv and questions
-uv run lab eval <ref>
-uv run lab eval <ref> --limit 2                                     # a smoke test; never publishable
-uv run lab eval <ref> --resume <run> --stop-at 07:30                # a run can span several sittings
+lab/scripts/install-tbench.sh <commit>       # once: a fixed copy of the lab for the queue, and its systemd units
+cd lab
+uv run lab tbench plan <name> <model>/<config> <model>/<config> --rounds 2
+sudo systemctl start lab-tbench              # days of work; the lab goes into lab mode until it ends
+uv run lab tbench status                     # where it stands, at any time
+uv run lab tbench report                     # the ranking so far
+uv run lab tbench finish                     # when it has ended: complete the run records
+uv run lab publish <run> <run>
 ```
 
-The benchmark is **LiveBench v1**, its 2024-11-25 release: 872 questions in five categories (data analysis 150,
-instruction following 200, language 140, math 232, reasoning 150), asked of the config's own server and graded by
-LiveBench's own scorers.
+- **The tasks are pinned.** `lab/subsets/terminal-bench-2.1.json` holds 41 of the 89 tasks, each with its image's digest.
+  They are the ones that ask for at most 15 minutes and 2 GB, less two that are broken.
+- **The queue needs nobody there.** Every event goes to a log (`state/tbench/<plan>/events.jsonl`), and the log alone says
+  what comes next. A crash, a reboot or a power cut costs the task that was running, which starts over.
+- **A fault of this machine is never a model's result.** If the GPU, Docker, the internet or the model's server fails,
+  the queue waits and runs the task again. `NOT_THE_MODELS` in `lab/src/lab/tbench/harbor.py` is the list.
+- **Every model is asked the same way.** The agent talks to a proxy (`lab/src/lab/tbench/proxy.py`) that drops its
+  sampling settings, gives every answer the same cap of 32,768 tokens, and logs each request.
+- **Only a fixed list of fields is published.** Commands, replies, transcripts and test output stay on the GPU host.
 
-- **Coding is left out.** Its grader runs the model's code, and the lab no longer has a sandbox to run it in.
-- **The grader lives apart.** `scripts/setup-livebench.sh` clones LiveBench at a pinned commit into
-  `~/livebench-v1` (`LAB_LIVEBENCH` moves it), gives it its own venv, and exports the release's questions to
-  `<models dir>/datasets/`, downloading through a Hugging Face cache under the models dir (`HF_HOME` if set). Its
-  dependencies (litellm, spaCy and more) never enter the lab's venv: the driver
-  (`lab/src/lab/evals/drivers/livebench.py`) talks to one long-lived `livebench_bridge.py` process in that venv,
-  one answer per line.
-- **Scores are LiveBench's, from 0 to 1.** Most tasks score 0 or 1; table reformatting, plot unscrambling, the
-  olympiad proofs and instruction following give partial credit. A run publishes the overall mean and one
-  `eval_score_<category>` per category.
-- **One deviation from LiveBench's own grading.** Where sympy can't decide a math (AMPS Hard) answer, LiveBench asks
-  gpt-5-mini. The lab gives it no OpenAI key, so those answers score 0 and count in `eval_grader_errors`. Graded
-  against their own ground truth, 96 of the 100 AMPS Hard questions score 1 without the tiebreaker.
-- **The question list is pinned.** `lab/subsets/livebench.json` holds the question ids (`lab eval-pin livebench`
-  writes it), and a run refuses a question set that has drifted from it.
-- **Every answer gets the same cap.** `CAP_TOKENS` in `lab/src/lab/evals/cap.py`, thinking included, or the context
-  the prompt leaves if that is less. A run records it under `raw.cap`. An answer that hits the cap
-  (`finish_reason == "length"`) scores 0. It is 32,768 until the calibration run in [docs/plan.md](docs/plan.md)
-  sets it, so eval needs no speed run first.
-- Each config is scored exactly as it serves chat, thinking included, against its own server.
-- The proxy (`lab/src/lab/evals/proxy.py`) is the only place request size is set. It counts every prompt with the
-  server's own tokenizer and checks each answer against the server's usage.
-- A run is published whole. `lab publish` refuses partial runs and `--limit` smoke tests.
+The host needs Docker, [Harbor](https://github.com/harbor-framework/harbor) in `~/tbench/harbor-venv`, and a checkout of
+the tasks in `~/tbench`. `harbor.py` has the paths and versions.
 
-### How a run spent its thinking
-
-```sh
-uv run lab runs thinking <run> [<run>...] [--baseline <run>] [--format table|markdown|csv]
-uv run lab runs markers <run> --benchmarks <key>
-```
-
-`thinking` gives, per benchmark: accuracy ± SE, reasoning tokens (the server's count where the run kept it, else the
-completion tokens, labelled), length stops, reflection-marker rates per 1,000 reasoning words and tok/s. With `--baseline` it adds task-paired deltas with bootstrap 95%
-intervals and the net count of newly failed attempts. `markers` lists the words the reasoning opens its sentences with,
-finished and cut-off attempts apart; it is where a marker penalty's word list comes from. Both print aggregates and task
-ids only.
+An earlier LiveBench result keeps its page on the site. Nothing here can run LiveBench any more.
 
 ## Deploying your own
 
-You need a **GPU host** (Linux, an NVIDIA card, [uv](https://docs.astral.sh/uv/), the vLLM checkout described under
-[Engine](#engine)) and a **web host** with Docker, both on one [Tailscale](https://tailscale.com) tailnet, plus a
+You need a **GPU host** (Linux, an NVIDIA card, [uv](https://docs.astral.sh/uv/), a checkout described under
+[Engines](#engines)) and a **web host** with Docker, both on one [Tailscale](https://tailscale.com) tailnet, plus a
 Cloudflare zone with a tunnel for the public side. The web host is expected to run a shared "edge": Caddy (with a
 healthcheck) and cloudflared on a Docker network named `edge`, and a Caddyfile that defines a `secheaders` snippet.
 
