@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from enum import Enum
 from pathlib import Path
 
@@ -111,6 +112,15 @@ def mode_cmd(
 
 
 # -- gpu ---------------------------------------------------------------------
+def _run_on_gpu(argv: list[str], purpose: str, wait: bool) -> int:
+    """Run a command with the GPU to itself. Nothing of its process group is left when chat comes back."""
+    from lab.engines.process import ServerProcess
+
+    with suppress(KeyboardInterrupt), hosted.exclusive_gpu(purpose, wait=wait, cool=False), ServerProcess(argv) as process:
+        return process.wait()
+    return 130
+
+
 @gpu_app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def gpu_run(
     ctx: typer.Context,
@@ -121,19 +131,10 @@ def gpu_run(
 
     Usage: lab gpu run --label x/y -- COMMAND ARGS... Ctrl-C or SIGTERM stops the command's whole group.
     """
-    from lab.engines.process import ServerProcess
-
     if not ctx.args:
         _fail("usage: lab gpu run [--label x/y] -- <command> [args...]")
     _check_power()
-    rc = 130
-    with hosted.exclusive_gpu(f"serve {label}", wait=wait, cool=False):
-        server = ServerProcess(list(ctx.args))
-        try:
-            rc = server.wait()
-        except KeyboardInterrupt:
-            server.stop()
-    raise typer.Exit(rc)
+    raise typer.Exit(_run_on_gpu(ctx.args, f"serve {label}", wait))
 
 
 # -- doctor ------------------------------------------------------------------
@@ -292,14 +293,7 @@ def serve(
     argv = get_engine(model.engine, cfg).server_argv(model, cfg, host=host, port=port)
     typer.echo(shlex.join(argv))
     _check_power()
-    from lab.engines.process import ServerProcess
-
-    with hosted.exclusive_gpu(f"serve {ref}", wait=wait, cool=False):
-        server = ServerProcess(argv)
-        try:
-            server.wait()
-        except KeyboardInterrupt:
-            server.stop()
+    _run_on_gpu(argv, f"serve {ref}", wait)
 
 
 @app.command()
