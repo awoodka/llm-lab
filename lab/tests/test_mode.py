@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import contextmanager
 
 import pytest
@@ -66,6 +67,12 @@ def test_lab_mode_twice_converges_and_keeps_its_start_time(chat):
     assert lab("mode", "lab", "--reason", "fine-tuning")[0] == 0
     assert hosted.lab_mode() == {"mode": "lab", "reason": "fine-tuning", "since": since}
     assert ("pause", True, "lab", "fine-tuning") in chat["calls"]
+
+
+def test_a_shell_without_a_login_session_still_reaches_the_chat_unit(chat, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    lab("mode")
+    assert os.environ["XDG_RUNTIME_DIR"] == f"/run/user/{os.getuid()}"
 
 
 def test_lab_mode_stops_a_chat_that_systemd_is_about_to_restart(chat):

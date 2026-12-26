@@ -202,7 +202,8 @@ uv run lab publish <run> <run>
 - **The queue needs nobody there.** Every event goes to a log (`state/tbench/<plan>/events.jsonl`), and the log alone says
   what comes next. A crash, a reboot or a power cut costs the task that was running, which starts over.
 - **A fault of this machine is never a model's result.** If the GPU, Docker, the internet or the model's server fails,
-  the queue waits and runs the task again. `NOT_THE_MODELS` in `lab/src/lab/tbench/harbor.py` is the list.
+  the queue waits and runs the task again. `NOT_THE_MODELS` in `lab/src/lab/tbench/harbor.py` is the list. One gap: an
+  internet outage while a model is working isn't noticed.
 - **Every model is asked the same way.** The agent talks to a proxy (`lab/src/lab/tbench/proxy.py`) that drops its
   sampling settings, gives every answer the same cap of 32,768 tokens, and logs each request.
 - **Only a fixed list of fields is published.** Commands, replies, transcripts and test output stay on the GPU host.

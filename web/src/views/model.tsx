@@ -103,7 +103,7 @@ const Coding = (props: { cfg: ConfigView; coding: Board | null }) => {
       <section class="tiles">
         <Tile label="Tasks solved" value={tasksText(s.solved)} unit={`of ${coding.tasks.length}`} note={`likely range ${tasksText(s.range.lo)} to ${tasksText(s.range.hi)}`} />
         <Tile label="Rank" value={s.tied ? `=${s.rank}` : String(s.rank)} unit={`of ${coding.standings.length}`} note={s.tied ? 'too close to call' : undefined} />
-        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${coding.tasks.length * coding.rounds} tries`} />
+        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${coding.tasks.length * coding.rounds} tries`} note="solved anyway if the tests pass" />
         <Tile label="Median time per task" value={num(s.minutes, 1)} unit="min" />
         <Tile label="Generation while working" value={num(s.tps, 0)} unit="t/s" note="includes reading prompts" />
       </section>

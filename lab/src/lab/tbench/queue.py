@@ -249,8 +249,6 @@ def give_chat_back() -> None:
 def run_queue(*, reopen: bool = False) -> int:
     """Run the current plan to its end. Returns the exit code."""
     interrupt.install()
-    # Without it `systemctl --user` reaches nothing, and chat could be neither stopped nor started.
-    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     if (home := state.plan_dir()) is None:
         _say("nothing is planned (`lab tbench plan`)")
         return 0

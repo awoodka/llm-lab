@@ -54,8 +54,8 @@ export const Methodology = (props: Hardware) => (
         minutes. That is on purpose: it is what using the model on this card is like.
       </li>
       <li>
-        <strong>What counts as a failure.</strong> Running out of time or memory, or breaking the container so that the tests
-        can't run, is the model's own result. If this machine fails instead, for example because the model's server
+        <strong>What counts.</strong> A task is solved if its tests pass, even when the model ran out of time before it said
+        it was done. Running out of memory, or breaking the container so that the tests can't run, is the model's own result. If this machine fails instead, for example because the model's server
         crashed, the task runs again.
       </li>
       <li>

@@ -62,6 +62,8 @@ def _as_ctrl_c(signum: int, frame: object) -> None:
 
 @app.callback()
 def _startup(ctx: typer.Context) -> None:
+    # Without it `systemctl --user` reaches nothing, and chat could be neither stopped nor started.
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     if ctx.invoked_subcommand == "tbench":  # has its own signals, and must not try the GPU lock it is about to take
         return
     # A model server runs in its own process group, so it outlives a lab that dies without stopping it, and chat could

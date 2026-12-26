@@ -34,7 +34,7 @@ export const HomePage = ({ models, view, hardware }: { models: ModelView[]; view
                 label={s.m.base.name}
                 value={tasksText(s.solved)}
                 unit={`of ${coding.tasks.length} tasks`}
-                note={<a href={modelUrl(s.m.slug, s.cfg.slug)}>{num(s.minutes, 1)} min per task</a>}
+                note={<a href={modelUrl(s.m.slug, s.cfg.slug)}>median {num(s.minutes, 1)} min per task</a>}
               />
             ))}
           </div>

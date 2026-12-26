@@ -46,7 +46,7 @@ export const CodingBoard = (props: { board: Board; href: (s: Standing) => string
       </div>
       <p class="muted small">
         Every model tries every task {b.rounds === 1 ? 'once' : b.rounds === 2 ? 'twice' : `${b.rounds} times`}, and tasks solved is the average round. Models
-        share a rank when the gap between them could be luck. Minutes per task is the median. Tokens/s includes the time spent reading prompts.
+        share a rank when the gap between them could be luck. A try that runs out of time still counts as solved if its work passes the tests. Minutes per task is the median. Tokens/s includes the time spent reading prompts.
       </p>
 
       {b.standings.length > 1 && b.split.length > 0 && (
