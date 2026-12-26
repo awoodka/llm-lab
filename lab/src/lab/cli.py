@@ -328,7 +328,6 @@ def tbench_plan(
     refs: list[str],
     rounds: int = typer.Option(2, min=1),
     tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
-    suite: str = typer.Option("terminal-bench-2.1", help="The task list in subsets/"),
 ) -> None:
     """Write a plan, which never changes, and make it the one that `run` and the service work on."""
     from lab.tbench import state
@@ -336,19 +335,19 @@ def tbench_plan(
 
     for ref in refs:
         catalog.load_config(ref)
-    locked = Suite.model_validate_json((paths.SUBSETS / f"{suite}.json").read_text())
+    suite = Suite.model_validate_json((paths.SUBSETS / "terminal-bench-2.1.json").read_text())
     if tasks:
         wanted = set(tasks.split(","))
-        if unknown := wanted - {t.id for t in locked.tasks}:
-            _fail(f"not in {suite}: {', '.join(sorted(unknown))}")
-        locked = locked.model_copy(update={"tasks": tuple(t for t in locked.tasks if t.id in wanted)})
+        if unknown := wanted - {t.id for t in suite.tasks}:
+            _fail(f"not in {suite.key}: {', '.join(sorted(unknown))}")
+        suite = suite.model_copy(update={"tasks": tuple(t for t in suite.tasks if t.id in wanted)})
     if len(set(refs)) < len(refs):
         _fail("a model is named twice")
     try:
-        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=locked))
+        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=suite))
     except state.StateError as e:
         _fail(str(e))
-    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(locked.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
+    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(suite.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
 
 
 @tbench_app.command("run")
@@ -381,7 +380,7 @@ def _read_queue(name: str | None):
         _fail(str(e))
     if home is None:
         _fail("nothing is planned (`lab tbench plan`)")
-    return state.load_plan(home.name), state.read_events(home)
+    return state.load_plan(home), state.read_events(home)
 
 
 @tbench_app.command("status")

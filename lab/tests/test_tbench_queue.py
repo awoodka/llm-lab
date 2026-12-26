@@ -317,7 +317,7 @@ def test_one_queue_at_a_time_and_status_works_beside_it(world):
     queue = world.start("tbench", "run")
     world.until(lambda: len(world.tries()) == 2)
     assert world.lab("tbench", "run").returncode == 75
-    assert world.lab("tbench", "plan", "other", "a/c", "--suite", "suite").returncode == 1, "the current plan is in use"
+    assert world.lab("tbench", "plan", "other", "a/c").returncode == 1, "the current plan is in use"
     status = world.lab("tbench", "status").stdout
     assert f"plan main: running (pid {queue.pid})" in status
     assert "now: a/c round 1, t2, try 1" in status and "1 of 2" in status
@@ -329,10 +329,10 @@ def test_one_queue_at_a_time_and_status_works_beside_it(world):
 
 def test_a_plan_never_changes(world):
     refs = world.plan(["a"], ["t1", "t2"])
-    assert world.lab("tbench", "plan", "main", *refs, "--suite", "suite", "--rounds", "1").returncode == 0
-    changed = world.lab("tbench", "plan", "main", *refs, "--suite", "suite", "--rounds", "1", "--tasks", "t1")
+    assert world.lab("tbench", "plan", "main", *refs, "--rounds", "1").returncode == 0
+    changed = world.lab("tbench", "plan", "main", *refs, "--rounds", "1", "--tasks", "t1")
     assert changed.returncode == 1 and "never changes" in changed.stderr
-    assert world.lab("tbench", "plan", "short", *refs, "--suite", "suite", "--tasks", "t2").returncode == 0
+    assert world.lab("tbench", "plan", "short", *refs, "--tasks", "t2").returncode == 0
     assert "plan short: not running" in world.lab("tbench", "status").stdout, "the last plan written is the current one"
 
 

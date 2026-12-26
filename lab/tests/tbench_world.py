@@ -12,7 +12,6 @@ import socket
 import subprocess
 import sys
 import time
-from functools import partial
 from pathlib import Path
 
 import httpx
@@ -79,8 +78,8 @@ class World:
         suite = {"key": "suite", "commit": "c0", "dropped": {}, "tasks": [
             {"id": t, "category": "x", "difficulty": "easy", "agent_timeout_s": 900, "verifier_timeout_s": 900, "image": f"img/{t}",
              "digest": "sha256:0"} for t in tasks]}
-        (self.root / "subsets/suite.json").write_text(json.dumps(suite))
-        done = self.lab("tbench", "plan", name, *refs, "--rounds", str(rounds), "--suite", "suite")
+        (self.root / "subsets/terminal-bench-2.1.json").write_text(json.dumps(suite))
+        done = self.lab("tbench", "plan", name, *refs, "--rounds", str(rounds))
         assert done.returncode == 0, done.stderr
         return refs
 
@@ -294,8 +293,6 @@ def main() -> None:
             (world / f"{model_name.split('/')[0]}-hangs").touch()
         if how == "raise":
             raise ValueError("harbor.py has a bug")
-        if how in ("grading", "environment", "stuck"):
-            return SetupFailed(cause=how)
         if how == "breaks-the-machine":
             (world / "oracle-fails").touch()
             (world / "behaviour.json").unlink()
@@ -321,8 +318,7 @@ def main() -> None:
     session.get_engine = lambda name, cfg=None: Engine()
     queue.MIN_DISK_BYTES = 0
     queue.HAND_BACK_RETRY_S = 0.1
-    retry_s, give_up_s = map(float, os.environ["WAITS"].split())
-    queue.run_queue = partial(queue.run_queue, retry_s=retry_s, give_up_s=give_up_s)
+    queue.RETRY_S, queue.GIVE_UP_S = map(float, os.environ["WAITS"].split())
     cli.app(args)
 
 

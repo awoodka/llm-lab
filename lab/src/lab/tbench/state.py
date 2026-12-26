@@ -44,7 +44,7 @@ def write_plan(plan: Plan) -> Path:
     home = root() / plan.name
     with queue_lock():
         if (home / "plan.json").is_file():
-            if load_plan(plan.name) != plan:
+            if load_plan(home) != plan:
                 raise StateError(f"plan {plan.name!r} already exists and says something else; a plan never changes, so pick another name")
         else:
             (home / "runs").mkdir(parents=True, exist_ok=True)
@@ -66,8 +66,8 @@ def plan_dir(name: str | None = None) -> Path | None:
     return None
 
 
-def load_plan(name: str) -> Plan:
-    return Plan.model_validate_json((root() / name / "plan.json").read_text())
+def load_plan(home: Path) -> Plan:
+    return Plan.model_validate_json((home / "plan.json").read_text())
 
 
 # -- the event log -----------------------------------------------------------

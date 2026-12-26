@@ -57,6 +57,7 @@ class GaveUp(RuntimeError):
 
 
 def _say(msg: str) -> None:
+    """Progress, on a pipe that may already be gone: a dropped login must not end a queue that has days left."""
     try:
         print(msg, file=sys.stderr, flush=True)
     except OSError:
@@ -85,18 +86,16 @@ def _beat() -> None:
 
 
 class Queue:
-    def __init__(self, home: Path, *, retry_s: float = RETRY_S, give_up_s: float = GIVE_UP_S):
+    def __init__(self, home: Path):
         self.home = home
-        self.retry_s = retry_s
-        self.give_up_s = give_up_s
-        self.plan = state.load_plan(home.name)
-        self.events = state.EventLog(home)
-        self.position = Position(self.plan, self.events.events)
+        self.plan = state.load_plan(home)
+        self.log = state.EventLog(home)
+        self.position = Position(self.plan, self.log.events)
         self.waiting_since: float | None = None
         self.oracles = 0
 
-    def log(self, event: Event) -> None:
-        self.events.append(event)
+    def record(self, event: Event) -> None:
+        self.log.append(event)
         self.position.apply(event)
         self.waiting_since = None
         _beat()
@@ -118,7 +117,7 @@ class Queue:
         finally:
             with deferred(), suppress(Exception):
                 harbor.remove_leftovers()
-        self.log(end)
+        self.record(end)
         self._starts.unlink(missing_ok=True)
         _say(f"queue ended: {end.reason} {end.detail}")
         give_chat_back()
@@ -129,8 +128,8 @@ class Queue:
                 self._run_step(todo.step)
             except BootError as e:
                 _say(f"{todo.step.ref} did not boot: {e}")
-                self.log(BootFailed(at=now_iso(), ref=todo.step.ref, error_type=e.error_type))
-                time.sleep(self.retry_s)  # or a GPU that is broken for an hour would cost every model its place in minutes
+                self.record(BootFailed(at=now_iso(), ref=todo.step.ref, error_type=e.error_type))
+                time.sleep(RETRY_S)  # or a GPU that is broken for an hour would cost every model its place in minutes
             except (LockBusy, GpuBusy, PowerLimitTooHigh, pynvml.NVMLError) as e:
                 self._wait(todo.step, NotReady("the GPU", e))
             except NotReady as e:
@@ -152,7 +151,7 @@ class Queue:
         trial = f"tb21-r{n}-{task.id}-t{try_n}"
         which = dict(ref=ref, round=n, task=task.id, try_n=try_n)
         _say(f"{ref} round {n}: {task.id}, try {try_n}")
-        self.log(TryStarted(at=now_iso(), **which))
+        self.record(TryStarted(at=now_iso(), **which))
         try:
             outcome = harbor.run_try(
                 task, trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect, model_name=session.name,
@@ -160,7 +159,7 @@ class Queue:
         except Exception as e:  # noqa: BLE001 - one task that breaks the lab must not end the queue
             traceback.print_exc()
             outcome = SetupFailed(cause="environment", error_type=type(e).__name__)
-        self.log(TryEnded(at=now_iso(), trial=trial, outcome=outcome, **which))
+        self.record(TryEnded(at=now_iso(), trial=trial, outcome=outcome, **which))
         self._starts.unlink(missing_ok=True)
 
     # -- checks ----------------------------------------------------------------
@@ -186,7 +185,7 @@ class Queue:
                 _check("Docker", harbor.remove_leftovers)
                 _check("the internet", harbor.downloads_work)
                 # Or a machine that broke in the middle of a step would use up every task's tries in minutes.
-                if any(map(_blames_machine, self.events.events[-1:])):
+                if any(map(_blames_machine, self.log.events[-1:])):
                     _check("the grader", self._oracle_passes)
                 break
             except NotReady as e:
@@ -194,16 +193,16 @@ class Queue:
         session.make_ready()
 
     def _wait(self, step: Step, why: NotReady) -> None:
-        """One pause before a check is tried again. Gives up when nothing has happened for `give_up_s`."""
+        """One pause before a check is tried again. Gives up when nothing has happened for `GIVE_UP_S`."""
         now = time.monotonic()
         self.waiting_since = self.waiting_since or now
         waited = now - self.waiting_since
         _say(f"waiting for {why}")
-        if waited >= self.give_up_s:
-            raise GaveUp(f"waited {self.give_up_s / 3600:.0f} h for {why.what}")
+        if waited >= GIVE_UP_S:
+            raise GaveUp(f"waited {GIVE_UP_S / 3600:.0f} h for {why.what}")
         self._tell_site(step, f"waiting for {why.what} since {time.strftime('%H:%M', time.localtime(time.time() - waited))}")
         _beat()
-        time.sleep(self.retry_s)
+        time.sleep(RETRY_S)
 
     # -- the rest ---------------------------------------------------------------
     @property
@@ -221,7 +220,7 @@ class Queue:
         name = catalog.load_base(catalog.load_config(step.ref)[0].base).name
         if not now:
             now = f"{self.position.done_in(step)} of {len(self.plan.suite.tasks)}"
-            if last := next((e for e in reversed(self.events.events) if isinstance(e, TryEnded)), None):
+            if last := next((e for e in reversed(self.log.events) if isinstance(e, TryEnded)), None):
                 now += f", last task {datetime.fromisoformat(last.at).astimezone():%H:%M}"
         text = f"{REASON}{self.position.number(step)}/{len(self.position.steps)} {name}, {now}"
         hosted.enter_lab_mode(text[:REASON_MAX])
@@ -247,7 +246,7 @@ def give_chat_back() -> None:
         time.sleep(HAND_BACK_RETRY_S)
 
 
-def run_queue(*, reopen: bool = False, **waits: float) -> int:
+def run_queue(*, reopen: bool = False) -> int:
     """Run the current plan to its end. Returns the exit code."""
     interrupt.install()
     # Without it `systemctl --user` reaches nothing, and chat could be neither stopped nor started.
@@ -258,9 +257,9 @@ def run_queue(*, reopen: bool = False, **waits: float) -> int:
     try:
         with state.queue_lock(home.name):
             stop_orphans()
-            queue = Queue(home, **waits)
+            queue = Queue(home)
             if reopen and queue.position.ended:
-                queue.log(Reopened(at=now_iso()))
+                queue.record(Reopened(at=now_iso()))
             queue.run()
     except KeyboardInterrupt:
         _say("stopped; the next start goes on from here, and chat stays off until then (or until `lab mode hosting`)")
