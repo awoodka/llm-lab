@@ -174,12 +174,8 @@ def _dump_yaml(path: Path, model: BaseModel) -> None:
 
 
 # -- bases -------------------------------------------------------------------
-def base_path(slug: str) -> Path:
-    return paths.CATALOG / "bases" / f"{slug}.yaml"
-
-
 def load_base(slug: str) -> BaseSpec:
-    p = base_path(slug)
+    p = paths.CATALOG / "bases" / f"{slug}.yaml"
     if not p.is_file():
         raise KeyError(f"unknown base model {slug!r} (expected {p})")
     return BaseSpec.model_validate(_load_yaml(p))
@@ -210,7 +206,7 @@ def list_models() -> list[ModelSpec]:
     return [load_model(p.name) for p in sorted(root.iterdir()) if (p / "model.yaml").is_file()]
 
 
-def resolve_model_path(spec: ModelSpec, download: bool = False) -> Path:
+def resolve_model_path(spec: ModelSpec) -> Path:
     """Local path to the weights directory."""
     src = spec.source
     if src.path:
@@ -221,7 +217,7 @@ def resolve_model_path(spec: ModelSpec, download: bool = False) -> Path:
         raise ValueError(f"model {spec.slug} has neither source.path nor source.repo")
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(repo_id=src.repo, revision=src.revision, local_files_only=not download))
+    return Path(snapshot_download(repo_id=src.repo, revision=src.revision, local_files_only=True))
 
 
 # -- configs -----------------------------------------------------------------
@@ -229,15 +225,10 @@ def config_path(model_slug: str, config_slug: str) -> Path:
     return model_dir(model_slug) / "configs" / f"{config_slug}.yaml"
 
 
-def split_ref(ref: str) -> tuple[str, str]:
-    if "/" not in ref:
-        raise ValueError(f"config reference must be <model>/<config>, got {ref!r}")
-    model_slug, config_slug = ref.split("/", 1)
-    return model_slug, config_slug
-
-
 def load_config(ref: str) -> tuple[ModelSpec, ConfigSpec]:
-    model_slug, config_slug = split_ref(ref)
+    model_slug, slash, config_slug = ref.partition("/")
+    if not slash:
+        raise ValueError(f"config reference must be <model>/<config>, got {ref!r}")
     model = load_model(model_slug)
     p = config_path(model_slug, config_slug)
     if not p.is_file():
@@ -288,6 +279,4 @@ def model_info(spec: ModelSpec, file_size_bytes: int | None) -> ModelInfo:
 
 
 def weights_size(path: Path) -> int:
-    if path.is_file():
-        return path.stat().st_size
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())

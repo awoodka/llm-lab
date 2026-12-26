@@ -151,7 +151,7 @@ def test_build_info_records_the_checkout(checkout):
 
 
 def test_the_engine_carries_its_boot_timeout_and_cache_busting_extras():
-    vllm = get_engine("vllm")
+    vllm = Vllm(root=Path("/q"))
     assert vllm.boot_timeout_s == 1500
     assert vllm.request_extras()["cache_salt"] != vllm.request_extras()["cache_salt"]
 
@@ -225,7 +225,6 @@ def test_a_config_runs_from_its_own_commits_checkout(checkout, tmp_path, monkeyp
     monkeypatch.setattr(paths, "QWEN_SERVING_FROM_ENV", False)
     hosted_sha = _git(checkout, "rev-parse", "HEAD")
     assert checkout_for(hosted_sha) == checkout, "no qwen-serving-<sha7>: the default checkout"
-    assert checkout_for(None) == checkout and checkout_for("") == checkout
     named, sha = _second_checkout(tmp_path, checkout)
     assert checkout_for(sha) == named
     monkeypatch.setattr(paths, "QWEN_SERVING_FROM_ENV", True)

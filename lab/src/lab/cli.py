@@ -139,7 +139,7 @@ def gpu_run(
 # -- doctor ------------------------------------------------------------------
 @app.command()
 def doctor() -> None:
-    """Check GPU, lock, hosted model, vLLM checkout and disk."""
+    """Check GPU, lock, hosted model, each model's checkout and weights, and disk."""
     import shutil
 
     from lab.snapshot import hardware_snapshot
@@ -162,8 +162,22 @@ def doctor() -> None:
     state = hosted.hosted_state()
     line(True, "hosted", f"{'active' if hosted.hosted_active() else 'inactive'}; promoted={state['ref'] if state else None}")
     models = catalog.list_models()
-    if models:
-        _doctor_vllm(line, models)
+    refs = [(m, c) for m in models for c in catalog.list_configs(m.slug)]
+    _doctor_vllm(line, [(m, c) for m, c in refs if not isinstance(c.params, ScriptParams)])
+    for m, c in refs:
+        if isinstance(c.params, ScriptParams):
+            _doctor_script(line, m, c)
+    for m in models:
+        weights = catalog.resolve_model_path(m)
+        line(weights.is_dir(), "weights", f"{m.slug}: {weights}")
+    # The first boot of a config JIT-compiles flashinfer kernels, so a toolkit the compiler can't use only
+    # shows up as a failed promote 20 minutes later.
+    header = paths.CUDA_HOME / "include/cuda_runtime.h"
+    line(header.is_file() and (paths.CUDA_HOME / "bin/nvcc").is_file(), "cuda toolkit",
+         f"{paths.CUDA_HOME}{'' if header.is_file() else ' — no include/cuda_runtime.h, flashinfer JIT would fail'}")
+    memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
+    events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
+    line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
     models_on_nvme = paths.MODELS == Path("/mnt/models")
     paths.MODELS.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(paths.MODELS).free / 2**30
@@ -180,30 +194,22 @@ def doctor() -> None:
     raise typer.Exit(0 if ok else 1)
 
 
-def _doctor_vllm(line, models: list[ModelSpec]) -> None:
+def _doctor_vllm(line, configs: list[tuple[ModelSpec, ConfigSpec]]) -> None:
     from lab.engines.vllm import Vllm, checkout_for
 
-    configs = []
-    for m in models:
-        for c in catalog.list_configs(m.slug):
-            if isinstance(c.params, ScriptParams):
-                _doctor_script(line, m, c)
-            else:
-                configs.append((m, c))
-    pins = sorted({c.params.launcher_commit for _, c in configs})
     # Each pinned commit runs from its own checkout (checkout_for): the hosted stack's, and any per-commit one.
-    for pin in pins or [""]:
-        eng = Vllm(root=checkout_for(pin) if pin else None)
+    for pin in sorted({c.params.launcher_commit for _, c in configs}):
+        eng = Vllm(root=checkout_for(pin))
         try:
             b = eng.build_info()
         except Exception as e:  # noqa: BLE001
             line(False, "vllm", f"{eng.root}: {e}")
             continue
         x = b.extra
-        head = x.get("launcher_commit") or ""
-        pinned = bool(pin) and head == pin
+        head = x["launcher_commit"] or ""
+        pinned = head == pin
         line(bool(b.version) and pinned and not x["dirty"] and not x["patches_missing"], "vllm",
-             f"{eng.root.name}: {b.version} at {head[:9]} ({'pinned' if pinned else 'NOT the pinned ' + (pin[:9] or 'commit')}) "
+             f"{eng.root.name}: {b.version} at {head[:9]} ({'pinned' if pinned else 'NOT the pinned ' + pin[:9]}) "
              f"from {x['launcher_repo']}, {x['patches_applied']} patches"
              f"{', missing ' + ', '.join(x['patches_missing']) if x['patches_missing'] else ''}"
              f"{', DIRTY tree' if x['dirty'] else ''}; torch {x.get('torch')}")
@@ -211,17 +217,6 @@ def _doctor_vllm(line, models: list[ModelSpec]) -> None:
             if c.params.launcher_commit == pin and isinstance(c.params, VllmParams) and c.params.draft:
                 line((eng.root / c.params.draft).is_dir(), "vllm draft", f"{m.slug}/{c.slug}: {eng.root.name}/{c.params.draft}")
         line(not (eng.root / "api_key.txt").exists(), "vllm api key", f"{eng.root.name}: none (the lab never sends one)")
-    for m in models:
-        weights = catalog.resolve_model_path(m)
-        line(weights.is_dir(), "vllm weights", f"{m.slug}: {weights}")
-    # The first boot of a config JIT-compiles flashinfer kernels, so a toolkit the compiler can't use only
-    # shows up as a failed promote 20 minutes later.
-    header = paths.CUDA_HOME / "include/cuda_runtime.h"
-    line(header.is_file() and (paths.CUDA_HOME / "bin/nvcc").is_file(), "cuda toolkit",
-         f"{paths.CUDA_HOME}{'' if header.is_file() else ' — no include/cuda_runtime.h, flashinfer JIT would fail'}")
-    memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
-    events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
-    line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
 
 
 def _doctor_script(line, model: ModelSpec, cfg: ConfigSpec) -> None:

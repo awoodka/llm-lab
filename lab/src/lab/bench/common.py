@@ -1,7 +1,6 @@
 """Run lifecycle shared by every benchmark kind: scaffold bundle → run → finish ok/failed."""
 
 import importlib.metadata
-import subprocess
 import time
 import traceback
 from dataclasses import dataclass
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from lab import catalog, paths
 from lab.catalog import ConfigSpec, ModelSpec
-from lab.engines.base import Engine
+from lab.engines.base import Engine, git
 from lab.schema import ConfigInfo, Metric, RunBundle, RunRecord
 from lab.snapshot import hardware_snapshot
 from lab.store import RunDir, new_run_dir
@@ -21,23 +20,9 @@ def now_iso() -> str:
 
 
 def lab_version() -> str:
-    try:
-        version = importlib.metadata.version("lab")
-    except importlib.metadata.PackageNotFoundError:
-        version = "0"
-    try:
-        sha = subprocess.run(
-            ["git", "-C", str(paths.ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", str(paths.ROOT), "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        if sha:
-            version += f"+{sha}{'.dirty' if dirty else ''}"
-    except FileNotFoundError:
-        pass
+    version = importlib.metadata.version("lab")
+    if sha := git(paths.ROOT, "rev-parse", "--short", "HEAD"):
+        version += f"+{sha}{'.dirty' if git(paths.ROOT, 'status', '--porcelain', '--untracked-files=no') else ''}"
     return version
 
 
@@ -68,7 +53,6 @@ def start_run(
             config_hash=catalog.config_hash(model, cfg),
             params=cfg.params.model_dump(mode="json"),
             launch_command=engine.display_command(model, cfg),
-            engine_files=engine.render_files(model, cfg),
             notes=cfg.notes,
         ),
         hardware=hardware_snapshot(),
