@@ -70,6 +70,11 @@ def load_plan(home: Path) -> Plan:
     return Plan.model_validate_json((home / "plan.json").read_text())
 
 
+def run_link(home: Path, ref: str) -> Path:
+    """The link to a model's one run directory for all its rounds."""
+    return home / "runs" / ref.replace("/", "__")
+
+
 # -- the event log -----------------------------------------------------------
 def _whole_lines(path: Path) -> bytes:
     """The file up to its last newline. What follows is a line a power cut tore, or one being written right now."""

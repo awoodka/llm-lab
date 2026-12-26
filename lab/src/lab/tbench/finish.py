@@ -11,6 +11,7 @@ from pathlib import Path
 
 from lab.schema import SCHEMA_VERSION, EvalResult, TaskAttempt
 from lab.store import RunDir
+from lab.tbench import state
 from lab.tbench.position import Position, Step
 from lab.tbench.records import Event, Graded, Plan, TaskSpec
 from lab.tbench.report import MIN_SHARED_TASKS, shared_tasks
@@ -30,13 +31,13 @@ def finish(plan: Plan, events: Sequence[Event], home: Path) -> list[RunDir]:
     position = Position(plan, events)
     if position.ended is None:
         raise NotFinished(f"plan {plan.name} has not ended")
-    if (n := len(shared_tasks(position))) < MIN_SHARED_TASKS:
+    if (n := len(shared_tasks(position, range(1, plan.rounds + 1)))) < MIN_SHARED_TASKS:
         raise NotFinished(f"plan {plan.name} has {n} shared tasks, and it takes {MIN_SHARED_TASKS} to publish")
-    return [_finish_run(plan, position, ref, home) for ref in plan.refs if ref not in position.failed]
+    return [_finish_run(plan, position, ref, home) for ref in position.ranked]
 
 
 def _finish_run(plan: Plan, position: Position, ref: str, home: Path) -> RunDir:
-    rd = RunDir((home / "runs" / ref.replace("/", "__")).resolve())
+    rd = RunDir(state.run_link(home, ref).resolve())
     bundle = rd.load()
     bundle.schema_version = SCHEMA_VERSION
     bundle.attempts = [

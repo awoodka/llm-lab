@@ -127,6 +127,11 @@ class Position:
         return Finished()
 
     @property
+    def ranked(self) -> list[str]:
+        """The models that have not failed."""
+        return [ref for ref in self.plan.refs if not self.health[ref].failed]
+
+    @property
     def failed(self) -> list[str]:
         return [ref for ref in self.plan.refs if self.health[ref].failed]
 

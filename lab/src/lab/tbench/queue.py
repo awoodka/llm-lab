@@ -154,7 +154,7 @@ class Queue:
         self.record(TryStarted(at=now_iso(), **which))
         try:
             outcome = harbor.run_try(
-                task, trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect, model_name=session.name,
+                task, trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect, model_name=ref,
                 ctx=session.cfg.params.ctx, server_alive=session.alive, energy_j=session.telemetry.energy_j)
         except Exception as e:  # noqa: BLE001 - one task that breaks the lab must not end the queue
             traceback.print_exc()
