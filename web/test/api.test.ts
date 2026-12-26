@@ -6,8 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { before, test } from 'node:test';
 import { createApiApp, createPagesApp } from '../src/app.ts';
 import { openDb } from '../src/db.ts';
-import { getPause } from '../src/queries.ts';
-import { assertNoLeaks, bundle, probe, TOKEN } from './fixtures.ts';
+import { getPause, getRun } from '../src/queries.ts';
+import { assertNoLeaks, bundle, codingBundle, probe, TOKEN } from './fixtures.ts';
 
 const AUTH = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
 const JSON_ONLY = { 'content-type': 'application/json' };
@@ -76,6 +76,20 @@ test('a site database from before lab mode gains the note column', () => {
   const db = openDb(path);
   assert.equal(getPause(db)?.reason, 'bench');
   assert.equal(getPause(db)?.note, null);
+});
+
+test('a site database from before Terminal-Bench keeps its runs and takes coding runs', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'llmlab-')), 'lab.db');
+  const old = openDb(path);
+  await send(createApiApp(old), 'POST', '/api/ingest', bundle());
+  old.exec('DROP TABLE attempts'); // all that the schema of that version lacks
+  old.close();
+
+  const db = openDb(path);
+  const coding = codingBundle('a', () => true);
+  assert.equal((await send(createApiApp(db), 'POST', '/api/ingest', coding)).status, 200);
+  assert.equal(getRun(db, coding.run.id)?.attempts.length, 80);
+  assert.equal(getRun(db, bundle().run.id)?.metrics.length, bundle().metrics.length);
 });
 
 test('the hosted model shows on the site, and an old lab chat_url is ignored', async () => {
