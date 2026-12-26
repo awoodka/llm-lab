@@ -198,7 +198,7 @@ def serve(world: Path, port: int, model: str) -> None:
             if self.path == "/v1/chat/completions" and (world / f"{model}-hangs").exists():
                 (world / f"{model}-hangs").unlink()
                 time.sleep(60)
-            self.reply({"count": 1, "tokens": [1], "prompt": f"{MARKER} Say ok.", "choices": [{"message": {"content": "ok"}}]})
+            self.reply({"tokens": [1], "prompt": f"{MARKER} Say ok."})
 
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
@@ -267,7 +267,7 @@ def main() -> None:
         if [p for p in (world / "servers").iterdir() if _alive(int(p.name))]:
             raise hosted.GpuBusy("a server is still on the GPU")
 
-    def run_try(spec, *, trial, run_dir, upstream, model_name, **_):
+    def run_try(spec, *, trial, run_dir, upstream, dialect, model_name, ctx, server_alive, energy_j):
         (run_dir / "trials" / trial).mkdir(parents=True)
         path = world / "behaviour.json"
         does = json.loads(path.read_text()) if path.exists() else {}
