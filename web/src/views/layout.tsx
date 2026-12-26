@@ -4,20 +4,20 @@ import { siteConfig } from '../site.ts';
 
 /** Compact chart description; public/charts.js turns it into a Chart.js config using CSS color tokens. */
 export type ChartSpec = {
-  type: 'bar-h' | 'line' | 'scatter';
+  type: 'bar-h' | 'line';
   unit: string;
   xLabel?: string;
   /** Unit of a line chart's x value in its tooltip. Seconds when left out. */
   xUnit?: string;
   yLabel?: string;
   categories?: string[];
-  links?: (string | null)[];
+  links?: string[];
   series: {
     label: string;
-    slot: number | 'muted';
-    data: (number | null)[] | { x: number; y: number; label?: string }[];
+    /** Which --series color. */
+    slot: number;
+    data: (number | null)[] | { x: number; y: number }[];
     stddev?: (number | null)[];
-    dim?: boolean;
   }[];
 };
 
