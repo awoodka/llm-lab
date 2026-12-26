@@ -22,7 +22,6 @@ def _default_models_dir() -> Path:
 
 
 MODELS = Path(os.environ.get("LAB_MODELS", _default_models_dir()))
-REFS = MODELS / "refs"
 #: LoRA adapters a config serves; a config's relative adapter path is relative to this.
 ADAPTERS = Path(os.environ.get("LAB_ADAPTERS", MODELS / "adapters"))
 

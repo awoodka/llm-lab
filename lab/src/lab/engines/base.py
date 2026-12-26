@@ -31,7 +31,7 @@ class Warmup:
 class ServerDialect(Protocol):
     """How one engine's OpenAI-compatible server is talked to during a benchmark.
 
-    The benchmark and the allowance proxy hold one of these instead of branching on the engine's name. A
+    The benchmark and its proxy hold one of these instead of branching on the engine's name. A
     dialect is built from a config alone — no checkout, no catalog, no GPU — so tests can use a real one
     against a stand-in server.
     """
