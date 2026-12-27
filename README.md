@@ -179,13 +179,15 @@ time, a discarded warmup and then a sampled and a greedy cohort, 1024 tokens eac
 content delta; TPOT spreads first-to-last delta over the server's token count, never over chunks, because speculative
 decoding packs several tokens into one. Every request must be cold, so each gets a fresh `cache_salt`.
 
-A model whose thinking can't be turned off, such as Muse Glimmer 1.5, can't take this test.
+The site shows these numbers on each model's page. A model whose thinking can't be turned off, such as Muse Glimmer 1.5,
+can't take this test.
 
 ## The coding benchmark
 
 The one quality benchmark is **[Terminal-Bench](https://www.tbench.ai) 2.1**. A model gets a Linux container, a terminal
 and a job to do, and the task's own tests decide whether it is solved. The site's
-[methodology page](https://localinference.alexwoodka.com/methodology) explains the tasks, the rules and the ranking.
+[methodology page](https://localinference.alexwoodka.com/methodology) explains the tasks, the rules
+and when a lead counts.
 
 ```sh
 lab/scripts/install-tbench.sh <commit>       # first, and again after the lab changes: the queue runs from a fixed copy
@@ -211,6 +213,10 @@ uv run lab publish <run> <run>
 
 The host needs Docker, [Harbor](https://github.com/harbor-framework/harbor) in `~/tbench/harbor-venv`, and a checkout of
 the tasks in `~/tbench`. `harbor.py` has the paths and versions.
+
+The site's benchmarks are a list in `web/src/benchmarks.ts`. To add one whose runs carry graded attempts, add an entry
+under the tier of its runs. The page then shows it, and with two or more it opens with a table of every model on every
+benchmark.
 
 An earlier LiveBench result keeps its page on the site. Nothing here can run LiveBench any more.
 

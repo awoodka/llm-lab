@@ -169,10 +169,10 @@ test('a model page and its run page show the coding results', async () => {
   assert.match(run.html, /data-chart="chart-run-power"/);
 });
 
-test('LiveBench stays on its model page and leaves the ranking', async () => {
+test('LiveBench stays on its model page and off the benchmarks page', async () => {
   const { page, board } = site(bundle(), evalsBundle(), codingBundle('a', upTo(38)));
   assert.deepEqual(board().standings.map((s) => s.name), ['Model A']);
-  assert.match((await page(`/m/${MODEL}`)).html, /<h2>LiveBench<\/h2>[\s\S]*no longer ranked/);
+  assert.match((await page(`/m/${MODEL}`)).html, /<h2>LiveBench<\/h2>[\s\S]*bench_a/);
   assert.doesNotMatch((await page('/benchmarks')).html, /bench_a/);
 });
 

@@ -67,7 +67,7 @@ export const ModelPage = (props: {
       {cfg.liveBench.length > 0 && (
         <section>
           <h2>LiveBench</h2>
-          <p class="muted small">An older test that is no longer ranked. <a href="/methodology#livebench">What it measured</a></p>
+          <p class="muted small">An older test that the benchmarks page leaves out. <a href="/methodology#livebench">What it measured</a></p>
           <LiveBench runs={cfg.liveBench} />
         </section>
       )}
