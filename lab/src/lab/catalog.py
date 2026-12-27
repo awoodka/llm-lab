@@ -86,7 +86,7 @@ class Adapter(Strict):
 
 class ServeParams(Strict):
     """Plain `vllm serve` for any model, from the pinned checkout's venv. Every flag is rendered, so vLLM's
-    defaults never leak in. Single-user: a few slots, because Open WebUI sends titles and tags beside the chat."""
+    defaults never leak in. Single-user: a few slots, so that a second chat needn't wait for the first."""
 
     launcher_commit: str  # the qwen-serving checkout whose venv/bin/vllm runs this config
     ctx: int  # --max-model-len

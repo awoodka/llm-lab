@@ -3,7 +3,7 @@
 #   */10 * * * * <app dir>/repo/deploy/check-public.sh --chat-only >> <app dir>/logs/public-check.log 2>&1
 #
 # The chat (CHAT_HOST): unauthenticated requests, even with a forged Access header, must be redirected to Cloudflare
-#   Access. Any other answer (including a 5xx), seen twice in a row, means Open WebUI, which has no login, may be
+#   Access. Any other answer (including a 5xx), seen twice in a row, means the chat, which has no login, may be
 #   reachable, so it is disconnected from Caddy's network. A later run that sees Access working again reconnects it,
 #   but only if this script was the one that disconnected it. If public DNS says the hostname doesn't exist, the chat
 #   has been switched off, and that's ok.
@@ -25,7 +25,7 @@ SITE=$SITE_HOST
 DOH=${DOH:-https://1.1.1.1/dns-query}
 ACCESS_REDIRECT='^30[1237] https://[a-z0-9-]+\.cloudflareaccess\.com/'
 RETRY_AFTER_S=${RETRY_AFTER_S:-30}
-CUT_MARK=${CUT_MARK:-$APP_DIR/logs/open-webui-cut-off}
+CUT_MARK=${CUT_MARK:-$APP_DIR/logs/chat-cut-off}
 
 chat_only=false
 dry_run=false
@@ -44,14 +44,20 @@ dns_status() {
   curl -sS -m 10 -H 'accept: application/dns-json' "$DOH?name=$1&type=A" 2>/dev/null \
     | grep -oE '"Status": ?[0-9]+' | grep -oE '[0-9]+$' || true
 }
+# The chat's containers: all of ours but the site. After a deploy that stopped halfway, or a rollback, the chat that is
+# running isn't the one this version starts, and it needs cutting off all the same.
+chats() { docker ps -a --filter label=com.docker.compose.project=llmlab --format '{{.Names}}' | grep -vx llmlab-site-1; }
 on_edge() { docker network inspect edge --format '{{range .Containers}}{{.Name}} {{end}}' | tr ' ' '\n' | grep -qx "$1"; }
+# Succeeds only if it was this call that cut $1 off.
 cut_off() {
   if $dry_run; then
     log "dry run: would disconnect $1 from edge"
+    return 1
   elif docker network disconnect edge "$1" 2>/dev/null; then
     log "disconnected $1 from edge"
   else
     log "$1 was not on edge"
+    return 1
   fi
 }
 
@@ -59,7 +65,7 @@ cut_off() {
 chat_round() {
   bad=()
   unreachable=false
-  for path in / /api/config /api/models '/ws/socket.io/?EIO=4&transport=polling'; do
+  for path in / /chats /hosting /static/chat.js; do
     got=$(answer "https://$CHAT$path")
     if [[ $got == 000* ]]; then
       unreachable=true
@@ -93,22 +99,21 @@ else
   fi
   if [ ${#bad[@]} -gt 0 ]; then
     for b in "${bad[@]}"; do log "FAIL $CHAT$b; expected a Cloudflare Access redirect"; done
-    cut_off llmlab-open-webui-1
-    $dry_run || touch "$CUT_MARK"
+    for name in $(chats); do cut_off "$name" && echo "$name" >> "$CUT_MARK"; done
     exit 1
   elif $unreachable; then
     log "WARN $CHAT was unreachable for some checks; nothing changed"
     status=75
   else
     log "ok: $CHAT requires Cloudflare Access"
-    if [ -e "$CUT_MARK" ] && ! on_edge llmlab-open-webui-1; then
+    for name in $(cat "$CUT_MARK" 2>/dev/null); do
       if $dry_run; then
-        log "dry run: would reconnect llmlab-open-webui-1 to edge"
-      elif docker network connect --alias llmlab-open-webui edge llmlab-open-webui-1; then
-        rm -f "$CUT_MARK"
-        log "reconnected llmlab-open-webui-1 to edge: Access is enforced again"
+        log "dry run: would reconnect $name to edge"
+      elif on_edge "$name" || docker network connect --alias "${name%-1}" edge "$name"; then
+        sed -i "/^$name\$/d" "$CUT_MARK"
+        log "reconnected $name to edge: Access is enforced again"
       fi
-    fi
+    done
   fi
 fi
 

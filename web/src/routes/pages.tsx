@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { boards } from '../board.ts';
+import { describeHosting } from '../hosting.ts';
 import type { Db } from '../db.ts';
 import { bestConfig, getHardware, getHistory, getHosted, getModel, getModels, getPause, getRun, fastestChat } from '../queries.ts';
 import { hostingView, type ProbeFn } from '../status.ts';
@@ -32,6 +33,9 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const lead = fastestChat(getModels(db));
     return lead ? c.json({ decode_tok_s: lead.metric.value }) : c.notFound();
   });
+
+  // The chat page reads what is running, or why nothing is.
+  app.get('/hosting.json', async (c) => c.json(describeHosting(await hosting(), boards(getModels(db)))));
 
   app.get('/benchmarks', (c) => c.html(<BenchmarksPage boards={boards(getModels(db))} />));
 

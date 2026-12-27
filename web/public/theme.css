@@ -1,0 +1,24 @@
+/* The fonts and colors of every page, the chat's too. */
+@font-face { font-family: "Young Serif"; src: url(/static/young-serif-latin.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: "Host Grotesk"; src: url(/static/host-grotesk-latin.woff2) format("woff2"); font-weight: 300 800; font-display: swap; }
+
+:root {
+  color-scheme: light dark;
+  --serif: "Young Serif", "Times New Roman", serif;
+  --sans: "Host Grotesk", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 8px;
+  --bg: #fbfbf9;
+  --ink: #1b1b19;
+  --accent: #22553c;
+  --muted: color-mix(in srgb, var(--ink) 62%, var(--bg));
+  --gray: color-mix(in srgb, var(--ink) 38%, var(--bg));
+  --line: color-mix(in srgb, var(--ink) 18%, var(--bg));
+  --hair: color-mix(in srgb, var(--ink) 9%, var(--bg));
+  --wash: color-mix(in srgb, var(--ink) 5%, var(--bg));
+  --pale: color-mix(in srgb, var(--accent) 42%, var(--bg));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --ink: #e8e7e3; --accent: #7bb093; }
+}

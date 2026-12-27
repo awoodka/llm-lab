@@ -170,8 +170,9 @@ export function getHistory(db: Db, configId: number): Run[] {
 /** Joins the model that a `<model>/<config>` ref names. */
 const ofRef = (table: string) => `m.slug = substr(${table}.ref, 1, instr(${table}.ref, '/') - 1)`;
 
+/** The chat model, with its name if published. */
 export function getHosted(db: Db) {
-  return (db.prepare(`SELECT m.slug AS model_slug, m.name AS model_name FROM hosted h JOIN models m ON ${ofRef('h')} WHERE h.id = 1`).get() as HostedRow | undefined) ?? null;
+  return (db.prepare(`SELECT h.ref, m.slug AS model_slug, m.name AS model_name FROM hosted h LEFT JOIN models m ON ${ofRef('h')} WHERE h.id = 1`).get() as HostedRow | undefined) ?? null;
 }
 
 /** Latest pause report from `lab` (benchmarks and `lab serve` pause the hosted model), with the model's name if published. */

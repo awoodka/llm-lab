@@ -69,14 +69,51 @@ Guarantees:
 ```
 visitor → Cloudflare (Access on the chat hostname only) → cloudflared → Caddy on the web host's `edge` Docker network
             SITE_HOST → llmlab-site:3000        pages only
-            CHAT_HOST → llmlab-open-webui:8080  Caddy also requires the Access JWT header
+            CHAT_HOST → llmlab-chat:3000        Caddy also requires the Access JWT header
 GPU host → https://web.<tailnet>.ts.net (tailscale serve) → 127.0.0.1:3000 → site API listener (:3100)   lab publish / promote / pause
 web host → https://<gpu-host>.<tailnet>.ts.net:8443 (tailscale serve) → the hosted model's server       chat, status probe
 ```
 
-The chat is [Open WebUI](https://github.com/open-webui/open-webui) with no login of its own: Cloudflare Access is the
-gate, Caddy refuses requests without Access's header, and `check-public.sh` cuts Open WebUI off from Caddy if the chat
-ever stops redirecting to Access. The tailnet is plumbing only; nothing public points into it.
+The chat has no login of its own: Cloudflare Access is the gate, Caddy refuses requests without Access's header, and
+`check-public.sh` cuts the chat off from Caddy if it ever stops redirecting to Access. The tailnet is plumbing only; nothing public points into it.
+
+## The chat page
+
+The chat is Woodchat, in `web/src/chat/`. The page is the same whatever model is hosted. Only the line under the box
+names the model, or says why the chat is off, so changing the model needs no work on the page.
+
+```
+browser → chat server → the hosted model's server   OpenAI-compatible: vLLM or llama.cpp
+              ├─ chat.db                            every chat, in a file of its own
+              └→ the site's /hosting.json           what is running, or why the chat is off
+```
+
+It is a second small server from the same code and image as the site. As a process of its own it can be cut off without
+touching the site, and the public site never holds a chat.
+
+- **The server writes the answers, not the browser.** An answer goes on when the phone locks or the tab closes, and coming
+  back shows it, finished or not. A restart in the middle loses that answer but not the question.
+- **The model's own launch settings decide.** The server sends the conversation without its old thinking, and no
+  sampling settings or token limit.
+- **It has no login.** Whoever reaches it can read every chat, so it belongs behind Cloudflare Access. It refuses changes
+  that don't come from its own page, and what the model writes never becomes live HTML.
+
+| Setting | Default | |
+|---|---|---|
+| `MODEL_URL` | none, required | the model's server, ending in `/v1` |
+| `SITE_URL` | `http://127.0.0.1:3000` | the site, as this server reaches it. If it can't, the chat still works |
+| `PUBLIC_ORIGIN` | empty | the site's public address, for the links to it |
+| `DB_PATH` | `data/chat.db` | |
+| `HOST`, `PORT` | `127.0.0.1`, `3200` | |
+
+To run it, with any OpenAI-compatible server as the model:
+```sh
+cd web
+MODEL_URL=http://127.0.0.1:8080/v1 PUBLIC_ORIGIN=http://127.0.0.1:3000 npm run dev:chat    # http://127.0.0.1:3200
+INGEST_TOKEN=devtoken npm run dev                                                          # the site, in another terminal
+```
+Use `127.0.0.1` or `localhost` in the browser, or HTTPS. Over plain HTTP to any other address a browser doesn't say where
+a request comes from, and the server refuses it.
 
 ## Engines
 
@@ -133,17 +170,16 @@ params:
 The script picks its own flags, and `env` and `extra_args` add to them. The launch is refused if the checkout isn't at
 its commit or has local changes. The script starts with a clean environment, so nothing from your shell reaches it.
 
-These setups answer one request at a time. For the hosted chat that means Open WebUI's title, tag and follow-up requests
-wait in line with your next message. It shows on the second message of a chat, and most after a very long first one.
-Muse's chat config, `256k-dflash-chat`, keeps a prompt cache in host memory, so the conversation isn't read again after
-each of them.
+These setups answer one request at a time. For the hosted chat that means two chats wait in line for each other. Muse's
+chat config, `256k-dflash-chat`, keeps a prompt cache in host memory, so a long conversation isn't read again after
+another chat had its turn.
 
 ### Any model: plain `vllm serve`
 
 A config with neither key is a plain `vllm serve` that the lab renders itself. It runs the `vllm` of the pinned
 checkout's venv (`launcher_commit` picks the checkout, as above), so every model shares one patched vLLM. Every flag
-is rendered from the config, so vLLM's defaults never leak in. The single-user defaults are 4 slots, because Open
-WebUI sends title and tag requests beside the chat, and prefix caching on. `ctx` and `gpu_util` have no default.
+is rendered from the config, so vLLM's defaults never leak in. The single-user defaults are 4 slots, so
+that a second chat needn't wait for the first, and prefix caching on. `ctx` and `gpu_util` have no default.
 
 ```yaml
 params:
@@ -168,7 +204,7 @@ adapters. `lab bench` still expects one served id, so it refuses a config with a
 ### Changing the chat model
 
 `lab promote <ref>` stops the old model, starts the new one, and tells the site. If the new one never gets healthy, the
-old one comes back. Open WebUI offers whatever model is hosted, so leave its default model unset.
+old one comes back. The chat uses whatever model is hosted, and each old answer keeps the name of the model that wrote it.
 
 To go back, `lab promote` the previous config. `lab unpublish <run>` removes published numbers.
 
@@ -249,7 +285,7 @@ ingest_token: "<INGEST_TOKEN from the app's .env on the web host>"
 
 On the **web host**, as the user who will deploy (uid 1000, which the site's container runs as), pick an app
 directory, say `/opt/llmlab`, and copy `web/deploy/env.example` to `/opt/llmlab/.env` (mode 600). Fill in every
-line: the two secrets (`openssl rand -hex 32` each), the public hostnames, the GPU host's tailnet name and address,
+line: the secret (`openssl rand -hex 32`), the public hostnames, the GPU host's tailnet name and address,
 a data directory that user owns, and the edge Caddy's details; `env.example` explains each. Then:
 ```sh
 sudo tailscale serve --bg --https=443 http://127.0.0.1:3000     # the publishing API, tailnet only
@@ -275,19 +311,23 @@ and add the watchdog to the web host's crontab:
 ```
 
 - `push.sh` copies `web/` to `<app dir>/repo` on the web host (the previous tree stays in `repo.prev`) and runs `deploy.sh`.
-- `deploy.sh` backs up the SQLite database, refuses to attach Open WebUI to `edge` while the chat is published without
-  Access, rebuilds, and stops the stack if anything but 127.0.0.1:3000 is published or any other llmlab container joins
+- `deploy.sh` backs up the SQLite database, rebuilds, refuses to attach the chat to `edge` while it is published
+  without Access, and stops the stack if anything but 127.0.0.1:3000 is published or any other llmlab container joins
   `edge`. It finishes with `check-public.sh`.
 - `check-public.sh` runs every 10 minutes with `--chat-only`. If the chat stops redirecting to Cloudflare Access, it
-  disconnects Open WebUI from Caddy; if the public site answers on `/api` or leaks a tailnet address, it disconnects
+  disconnects it from Caddy; if the public site answers on `/api` or leaks a tailnet address, it disconnects
   the site. `--dry-run` reports without changing anything.
 - `apply-caddy.sh` renders `Caddyfile.llmlab` from `.env`, validates it in a throwaway Caddy, edits the shared
   Caddyfile in place (it's a single-file bind mount), restarts Caddy, checks the other sites and both hostnames, and
   restores the backup on any failure. `--check` only compares what Caddy would run with what it runs now.
 
-Rollback: redeploy `repo.prev`; restore a Caddyfile backup (`$EDGE_CADDYFILE.bak-*`) with `cat backup > "$EDGE_CADDYFILE"`
-and `docker restart "$EDGE_CADDY_CONTAINER"`; database backups are in `$LLMLAB_DATA_DIR/site/backups`. To switch the
-chat off at once, delete its public hostname in Cloudflare or run `docker network disconnect edge llmlab-open-webui-1`.
+Rollback: move `repo.prev` back to `repo`, so that the watchdog matches what runs, then run its `deploy/deploy.sh` and
+`deploy/apply-caddy.sh`, which changes only this app's part of the Caddyfile. `repo.prev` is one deploy back; for an
+older version, push that commit. Database backups are in `$LLMLAB_DATA_DIR/site/backups`. The chats, in
+`$LLMLAB_DATA_DIR/chat`, have no backup, so a deleted chat is gone.
+
+To switch the chat off at once, delete its public hostname in Cloudflare, or run
+`docker network disconnect edge llmlab-chat-1`, which lasts until the next deploy.
 
 ## Development
 
@@ -305,8 +345,8 @@ examples use `example-tailnet`, `100.64.0.1` and `example.com`.
 ## License
 
 Apache License 2.0 ([LICENSE](LICENSE)). [NOTICE](NOTICE) lists the material this repository adapts (the chat
-benchmark's prompts from syv-ai/qwen38-27b-rtx3090) and what it fetches at run time under its own terms (vLLM and
-Open WebUI).
+benchmark's prompts from syv-ai/qwen38-27b-rtx3090) and what it fetches at run time under its own terms (such as
+vLLM).
 
 The history was rewritten once, when the repository went public, to take one homelab's private details out of it;
 [docs/history-rewrite.md](docs/history-rewrite.md) maps the old commit ids, which runs published before then record
