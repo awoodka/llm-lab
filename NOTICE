@@ -10,6 +10,9 @@ This repository includes material from other projects:
   syv-ai/HyperQwen), bench/prompts_real.jsonl at commit bae2023ffc98753d337d2d2041784a277599a4c4, under the
   Apache License 2.0. The benchmark protocol (lab/src/lab/bench/http_chat.py) is adapted from the same
   repository's bench/run_benchmarks.sh.
+- web/public/host-grotesk-latin.woff2 and web/public/young-serif-latin.woff2: Latin subsets of Host Grotesk and Young
+  Serif, under the SIL Open Font License 1.1. Each font's license is beside it (host-grotesk-OFL.txt and
+  young-serif-OFL.txt).
 
 Used but not included here: these are fetched at build or run time, pinned, each under its own terms.
 

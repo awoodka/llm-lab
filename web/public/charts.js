@@ -17,8 +17,8 @@
     afterDatasetsDraw(chart) {
       const { ctx } = chart;
       ctx.save();
-      ctx.fillStyle = css('--text-secondary');
-      ctx.font = `12px ${css('--font')}`;
+      ctx.fillStyle = css('--muted');
+      ctx.font = `12px ${css('--sans')}`;
       ctx.textBaseline = 'middle';
       chart.getDatasetMeta(0).data.forEach((bar, i) => {
         const v = chart.data.datasets[0].data[i];
@@ -30,29 +30,28 @@
 
   function build(canvas) {
     const spec = JSON.parse(document.getElementById(canvas.dataset.chart).textContent);
-    const ink = css('--text-primary');
-    const ink2 = css('--text-secondary');
-    const muted = css('--text-muted');
-    const grid = css('--grid');
-    const axis = css('--axis');
-    const surface = css('--surface');
-    const color = (slot) => css(`--series-${slot}`);
+    const ink = css('--ink');
+    const muted = css('--muted');
+    const line = css('--line');
+    const hair = css('--hair');
+    const bg = css('--bg');
+    const color = (slot) => css(['--accent', '--pale'][slot - 1]);
     const isBar = spec.type === 'bar-h';
-    const font = { family: css('--font'), size: 12 };
+    const font = { family: css('--sans'), size: 12 };
 
     const scale = (title, extra = {}) => ({
-      grid: { color: grid, drawTicks: false },
-      border: { color: axis },
+      grid: { color: hair, drawTicks: false },
+      border: { color: line },
       ticks: { color: muted, font, padding: 6 },
       title: { display: !!title, text: title, color: muted, font },
       ...extra,
     });
 
     const tooltip = {
-      backgroundColor: surface,
-      titleColor: ink2,
+      backgroundColor: bg,
+      titleColor: muted,
       bodyColor: ink,
-      borderColor: css('--border'),
+      borderColor: line,
       borderWidth: 1,
       padding: 10,
       usePointStyle: true,
@@ -76,7 +75,7 @@
       display: spec.series.length > 1,
       position: 'top',
       align: 'start',
-      labels: { color: ink2, font, usePointStyle: true, pointStyle: 'rect', boxWidth: 18, padding: 14 },
+      labels: { color: muted, font, usePointStyle: true, pointStyle: 'rect', boxWidth: 18, padding: 14 },
     };
 
     const base = {
@@ -96,16 +95,14 @@
               label: s.label,
               data: s.data,
               backgroundColor: color(s.slot),
-              hoverBackgroundColor: `${color(s.slot)}cc`,
-              borderRadius: { topRight: 4, bottomRight: 4 },
-              borderSkipped: 'start',
+              hoverBackgroundColor: color(s.slot),
               maxBarThickness: 24,
             })),
           },
           options: {
             ...base,
             indexAxis: 'y',
-            scales: { x: scale(spec.xLabel, { beginAtZero: true }), y: { grid: { display: false }, border: { color: axis }, ticks: { color: ink2, font } } },
+            scales: { x: scale(spec.xLabel, { beginAtZero: true }), y: { grid: { display: false }, border: { color: line }, ticks: { color: ink, font } } },
           },
           plugins: [tipLabels],
         }
@@ -122,7 +119,7 @@
               borderCapStyle: 'round',
               pointRadius: 0,
               pointHoverRadius: 6,
-              pointBorderColor: surface,
+              pointBorderColor: bg,
               pointBorderWidth: 2,
               pointHitRadius: 12,
               spanGaps: true,
@@ -152,7 +149,8 @@
     document.querySelectorAll('canvas[data-chart]').forEach((canvas) => charts.push(build(canvas)));
   }
 
-  renderAll();
+  // Chart.js measures and draws its labels once, so the font has to be there first.
+  document.fonts.load(`12px ${css('--sans')}`).finally(renderAll);
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderAll);
 
   document.querySelectorAll('[data-copy]').forEach((btn) => {
