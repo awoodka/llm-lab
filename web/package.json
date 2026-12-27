@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "dev:chat": "tsx watch src/chat/server.ts",
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
@@ -16,6 +17,7 @@
     "@hono/node-server": "^2.1.1",
     "chart.js": "^4.5.1",
     "hono": "^4.13.7",
+    "markdown-it": "^15.2.2",
     "tsx": "^4.23.13",
     "zod": "^4.6.5"
   },

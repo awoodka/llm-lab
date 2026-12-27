@@ -6,10 +6,13 @@ const FILES: Record<string, [string, string]> = {
   '/static/theme.css': ['../public/theme.css', 'text/css; charset=utf-8'],
   '/static/style.css': ['../public/style.css', 'text/css; charset=utf-8'],
   '/static/charts.js': ['../public/charts.js', 'text/javascript; charset=utf-8'],
+  '/static/chat.css': ['../public/chat.css', 'text/css; charset=utf-8'],
+  '/static/chat.js': ['../public/chat.js', 'text/javascript; charset=utf-8'],
   '/static/favicon.svg': ['../public/favicon.svg', 'image/svg+xml'],
   '/static/host-grotesk-latin.woff2': ['../public/host-grotesk-latin.woff2', 'font/woff2'],
   '/static/young-serif-latin.woff2': ['../public/young-serif-latin.woff2', 'font/woff2'],
   '/static/chart.umd.min.js': ['../node_modules/chart.js/dist/chart.umd.min.js', 'text/javascript; charset=utf-8'],
+  '/static/markdown-it.umd.min.js': ['../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js', 'text/javascript; charset=utf-8'],
 };
 
 const cache = new Map<string, Buffer>();

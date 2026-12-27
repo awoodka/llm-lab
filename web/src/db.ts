@@ -16,11 +16,17 @@ const ADDED_COLUMNS = [
   ['hosted_pause', 'note', 'TEXT'],
 ];
 
-export function openDb(path = process.env.DB_PATH ?? 'data/lab.db'): Db {
+/** Opens a database file, made if missing, and gives it the tables of a schema. */
+export function openFile(path: string, schema: URL): Db {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-  db.exec(readFileSync(new URL('./db/schema.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(schema, 'utf8'));
+  return db;
+}
+
+export function openDb(path = process.env.DB_PATH ?? 'data/lab.db'): Db {
+  const db = openFile(path, new URL('./db/schema.sql', import.meta.url));
   for (const [table, column, type] of ADDED_COLUMNS) {
     if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);

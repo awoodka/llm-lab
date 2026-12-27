@@ -15,6 +15,7 @@
   --gray: color-mix(in srgb, var(--ink) 38%, var(--bg));
   --line: color-mix(in srgb, var(--ink) 18%, var(--bg));
   --hair: color-mix(in srgb, var(--ink) 9%, var(--bg));
+  --wash: color-mix(in srgb, var(--ink) 5%, var(--bg));
   --pale: color-mix(in srgb, var(--accent) 42%, var(--bg));
 }
 
