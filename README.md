@@ -80,8 +80,9 @@ ever stops redirecting to Access. The tailnet is plumbing only; nothing public p
 
 ## The chat page
 
-`web/src/chat/` is a chat page of our own, meant to replace Open WebUI. **It is not deployed yet: Open WebUI still serves
-the chat.** The page is the same whatever model is hosted, so changing the model needs no work on it.
+Woodchat, in `web/src/chat/`, is a chat page of our own, meant to replace Open WebUI. **It is not deployed yet: Open WebUI
+still serves the chat.** The page is the same whatever model is hosted. Only the line under the box names the model, or
+says why the chat is off, so changing the model needs no work on the page.
 
 ```
 browser → chat server → the hosted model's server   OpenAI-compatible: vLLM or llama.cpp

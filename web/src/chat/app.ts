@@ -5,7 +5,7 @@ import { HTTPException } from 'hono/http-exception';
 import { stream } from 'hono/streaming';
 import { z } from 'zod';
 import type { Db } from '../db.ts';
-import type { Hosting } from '../hosting.ts';
+import { UNNAMED, type Hosting } from '../hosting.ts';
 import { staticRoutes } from '../static.ts';
 import { ask, type Watcher } from './model.ts';
 import { ChatPage } from './page.tsx';
@@ -21,7 +21,7 @@ const HEADERS = {
   'cache-control': 'no-store',
 };
 /** The site not answering is no reason to block the chat. */
-const UNKNOWN: Hosting = { ready: true, title: 'Local Inference', line: '', solved: null };
+const UNKNOWN: Hosting = { ready: true, text: UNNAMED };
 const Body = z.object({ text: z.string().trim().min(1) });
 
 /** A question's opening words, on one line. */
@@ -48,7 +48,7 @@ export function createChatApp(db: Db, { modelUrl, siteUrl }: { modelUrl: string;
     const tell: Watcher = (event, data) => watchers.forEach((watcher) => watcher(event, data));
     running.set(id, { answer, stop, watchers });
     void (async () => {
-      answer.model = (await hosting()).title;
+      answer.model = (await hosting()).text;
       await ask(modelUrl, chat.messages.slice(0, -1), answer, stop.signal, tell);
       saveAnswer(db, row, answer);
       running.delete(id);

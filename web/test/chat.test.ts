@@ -23,7 +23,7 @@ const asked: Asked[] = [];
 const upstream = createServer(async (req, res) => {
   const json = (body: unknown, status = 200) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   if (req.url === '/v1/models') return json({ data: [{ id: 'served-id' }, { id: 'an-adapter' }] });
-  if (req.url === '/hosting.json') return json({ ready: true, title: 'Model A', line: 'Running on one RTX 3090.', solved: null });
+  if (req.url === '/hosting.json') return json({ ready: true, text: 'Model A' });
   const send = (event: unknown) => res.write(`data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`);
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -298,11 +298,13 @@ test('only the page itself can change anything', async () => {
   }
 });
 
-test('the page is the same for every chat, says nothing private, and loads only what the server has', async () => {
+test('the page is called Woodchat for every chat and model, says nothing private, and loads only what the server has', async () => {
   process.env.PUBLIC_ORIGIN = 'https://site.example.test';
   const { app } = chatOn(), html = await (await app.request('/')).text();
   delete process.env.PUBLIC_ORIGIN;
   assert.match(html, /href="https:\/\/site\.example\.test\/benchmarks"/);
+  assert.match(html, /<title>Woodchat<\/title>/);
+  assert.match(html, /<h1>Woodchat<\/h1>/);
   assertNoLeaks(html, '/');
   assert.doesNotMatch(html, /<script>|<style| style=| on\w+=/, 'the security policy would refuse it');
   const sources = [...html.matchAll(/(?:<script src|<link rel="(?:preload|stylesheet|icon)" href)="([^"]+)"/g)].map((m) => m[1]);
@@ -317,8 +319,8 @@ test('the page is the same for every chat, says nothing private, and loads only 
 
 test('the chat stays open when the site cannot be reached', async () => {
   const says = async (siteUrl: string) => (await createChatApp(openChats(':memory:'), { modelUrl: `${url}/v1`, siteUrl }).request('/hosting')).json();
-  assert.deepEqual(await says(url), { ready: true, title: 'Model A', line: 'Running on one RTX 3090.', solved: null });
-  assert.deepEqual(await says('http://127.0.0.1:9'), { ready: true, title: 'Local Inference', line: '', solved: null });
+  assert.deepEqual(await says(url), { ready: true, text: 'Model A' });
+  assert.deepEqual(await says('http://127.0.0.1:9'), { ready: true, text: 'Local model' });
 });
 
 test('the site says what the chat is running, or why it is off', async () => {
@@ -327,22 +329,22 @@ test('the site says what the chat is running, or why it is off', async () => {
   for (const b of [bundle(), codingBundle('a', (t) => t <= 30), codingBundle('b', (t, round) => t <= 20 + round)]) ingest(db, b, false);
   const put = (path: string, body: unknown) => api.request(`/api${path}`, { method: 'PUT', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const says = async (state: Parameters<typeof probe>[0]) => (await createPagesApp(db, probe(state)).request('/hosting.json')).json();
-  const running = { ready: true, line: 'Running on one RTX 3090.', solved: null };
+  const on = (text: string) => ({ ready: true, text }), off = (text: string) => ({ ready: false, text });
 
-  assert.deepEqual(await says('up'), { ...running, title: 'Local Inference' }, 'nobody said what is hosted');
+  assert.deepEqual(await says('up'), on('Local model'), 'nobody said what is hosted');
   await put('/hosted', { ref: 'model-a/fast' });
-  assert.deepEqual(await says('up'), { ...running, title: 'Model A', solved: '30 of 40 coding tasks' });
-  assert.deepEqual(await says('starting'), { ready: false, title: 'Model A', line: 'Loading. This takes a few minutes.', solved: null });
-  assert.deepEqual(await says('offline'), { ready: false, title: 'Chat is off', line: 'The model is not running.', solved: null });
+  assert.deepEqual(await says('up'), on('Model A'));
+  assert.deepEqual(await says('starting'), off('Model A is loading. This takes a few minutes.'));
+  assert.deepEqual(await says('offline'), off('Chat is off. The model is not running.'));
   await put('/hosted/pause', { paused: true, reason: 'bench', ref: 'model-b/fast' });
-  assert.deepEqual(await says('offline'), { ready: false, title: 'Chat is paused', line: 'The GPU is benchmarking Model B.', solved: null });
+  assert.deepEqual(await says('offline'), off('Chat is paused. The GPU is benchmarking Model B.'));
   await put('/hosted/pause', { paused: true, reason: 'lab', ref: null, note: 'training a model' });
-  assert.deepEqual(await says('offline'), { ready: false, title: 'Chat is off', line: 'training a model', solved: null });
+  assert.deepEqual(await says('offline'), off('Chat is off. training a model'));
 
   await put('/hosted', { ref: 'model-b/other-config' });
-  assert.deepEqual(await says('up'), { ...running, title: 'Model B', solved: '21.5 of 40 coding tasks' }, 'rounds that disagree');
+  assert.deepEqual(await says('up'), on('Model B'), 'a config without results of its own');
   await put('/hosted', { ref: `${MODEL}/default` });
-  assert.deepEqual(await says('up'), { ...running, title: 'Gemma 3 4B IT W4A16' }, 'no coding result yet');
+  assert.deepEqual(await says('up'), on('Gemma 3 4B IT W4A16'), 'no coding result yet');
   await put('/hosted', { ref: 'brand-new-model/32k' });
-  assert.deepEqual(await says('up'), { ...running, title: 'brand-new-model' }, 'nothing published yet');
+  assert.deepEqual(await says('up'), on('brand-new-model'), 'nothing published yet');
 });

@@ -45,9 +45,8 @@
     const now = await api('/hosting');
     if (!now || JSON.stringify(now) === JSON.stringify(hosting)) return;
     hosting = now;
-    $('#hello h1').textContent = now.title;
-    $('#hello p').innerHTML = esc(now.line) + (now.solved ? ` Solved <a href="${$('.foot').href}">${esc(now.solved)}</a>.` : '');
-    $('#line').textContent = now.line ? `${now.title}. ${now.line}` : now.title;
+    $('#line').textContent = now.text;
+    $('#line').classList.toggle('on', now.ready);
     follow(() => talk.querySelectorAll('article').forEach(foot));
     size();
   }
@@ -98,7 +97,7 @@
   function foot(node) {
     const m = messageOf(node);
     if (isLive(m)) return;
-    const model = hosting && m.model !== hosting.title && m.model, tokens = m.tokens && `${m.tokens} tokens${m.tps ? ` at ${Math.round(m.tps)} tok/s` : ''}`;
+    const model = hosting && m.model !== hosting.text && m.model, tokens = m.tokens && `${m.tokens} tokens${m.tps ? ` at ${Math.round(m.tps)} tok/s` : ''}`;
     node.lastChild.innerHTML = `
       ${ending(m) ? `<span class="bad">${esc(ending(m))}</span>` : ''}
       ${m.text ? '<button type="button" data-do="copy">Copy</button>' : ''}
@@ -118,7 +117,7 @@
     source?.close();
     source = null;
     open = chat;
-    document.title = `${chat?.title ?? 'Chat'} · Local Inference`;
+    document.title = chat ? `${chat.title} · Woodchat` : 'Woodchat';
     $('#bar b').textContent = chat?.title ?? '';
     document.body.classList.toggle('talking', !!chat);
     follow(() => {

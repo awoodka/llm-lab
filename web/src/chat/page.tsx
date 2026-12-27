@@ -21,7 +21,7 @@ export const ChatPage = () => {
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
-          <title>Chat · Local Inference</title>
+          <title>Woodchat</title>
           <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
           <link rel="preload" href="/static/young-serif-latin.woff2" as="font" type="font/woff2" crossorigin="" />
           <link rel="preload" href="/static/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin="" />
@@ -32,7 +32,7 @@ export const ChatPage = () => {
         </head>
         <body>
           <aside>
-            <a class="logo" href={`${publicOrigin}/`}>Local Inference</a>
+            <a class="logo" href="/">Woodchat</a>
             <button type="button" class="icon fold" aria-label="Hide chats"><SideIcon /></button>
             <a class="fresh" href="/"><PlusIcon />New chat</a>
             <nav id="list" aria-label="Chats"></nav>
@@ -46,7 +46,7 @@ export const ChatPage = () => {
           </div>
           <main>
             <div id="scroll"><div id="talk"></div></div>
-            <div id="hello"><h1></h1><p class="muted"></p></div>
+            <div id="hello"><h1>Woodchat</h1></div>
             <form id="ask">
               <button type="button" class="icon latest" aria-label="Go to the end" hidden><Icon><path d="M10 4v11.5M5 10.8l5 4.9 5-4.9" /></Icon></button>
               <div class="box">

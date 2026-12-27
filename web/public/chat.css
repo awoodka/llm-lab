@@ -12,7 +12,7 @@ a:hover, [aria-current], button:not(:disabled):hover { color: var(--accent); }
 svg { display: block; }
 .icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius); color: var(--muted); }
 .muted { color: var(--muted); }
-.muted a, .text a { text-decoration: underline 1px var(--gray); text-underline-offset: 3px; }
+.text a { text-decoration: underline 1px var(--gray); text-underline-offset: 3px; }
 #say { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 
 /* The old chats */
@@ -38,19 +38,20 @@ aside .fresh { grid-column: 1 / -1; justify-self: start; display: flex; align-it
 /* The page beside them */
 main { --side: 24px; grid-area: 1 / 2 / 3 / 3; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 body:not(.talking) main { padding-bottom: 10%; }
-body:not(.talking) :is(#scroll, #line), .talking #hello { display: none; }
+body:not(.talking) #scroll, .talking #hello { display: none; }
 #scroll { flex: 1; width: 100%; overflow-y: auto; scrollbar-gutter: stable both-edges; }
 #talk, #ask, #hello { width: 100%; max-width: calc(720px + 2 * var(--side)); padding-inline: var(--side); }
 #talk { margin: auto; padding-block: 24px 40px; display: grid; gap: 32px; }
 #hello { margin-bottom: 28px; }
-#hello p { margin-top: 8px; }
-/* Room for what the page says once it knows what is running */
-:is(#hello *, #line):empty::before { content: "\200b"; }
 
 /* The box */
 #ask { position: relative; padding-bottom: 16px; }
 #ask > p { margin-top: 8px; font-size: 13px; }
 #trouble:not([hidden]) + #line { display: none; }
+/* What is running, with a dot that is lit while it answers questions */
+#line { display: flex; gap: 8px; min-height: 1.55em; }
+#line:not(:empty)::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: .45em; border-radius: 50%; background: var(--gray); }
+#line.on::before { background: var(--accent); }
 .box { display: flex; align-items: end; gap: 8px; padding: 8px 8px 8px 18px; border: 1px solid var(--line); border-radius: var(--radius); }
 .box:focus-within { border-color: color-mix(in srgb, var(--ink) 45%, var(--bg)); }
 textarea { flex: 1; min-width: 0; border: 0; outline: 0 !important; background: none; resize: none; padding: 7px 0; line-height: 24px; }
