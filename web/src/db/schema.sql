@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS eval_results (
   PRIMARY KEY (run_id, task, metric, filter)
 );
 
--- One graded try at one Terminal-Bench task. The ranking is worked out from these.
+-- One graded try at one task of a benchmark. The benchmarks page is worked out from these.
 CREATE TABLE IF NOT EXISTS attempts (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   task TEXT NOT NULL,

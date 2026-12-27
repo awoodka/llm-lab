@@ -1,5 +1,5 @@
 /**
- * Live status of the hosted chat model, for the homepage and the benchmarks banner.
+ * Live status of the hosted chat model, for the homepage.
  *
  * Liveness comes from probing the model's /health on ai (cached, so public traffic can't hammer it). `lab` only
  * reports why the model is down: benchmarks and `lab serve` pause it, and lab mode turns it off until further

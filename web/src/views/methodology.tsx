@@ -4,7 +4,7 @@ import type { Hardware } from '../queries.ts';
 /**
  * "How it's measured". Keep in step with the lab code: lab/src/lab/bench/http_chat.py (chat benchmark),
  * lab/src/lab/telemetry.py (sampling, throttle bits), lab/src/lab/gpu/hosted.py (clean start),
- * lab/src/lab/catalog.py (config hash), lab/src/lab/tbench (coding tasks), web/src/scoring.ts (ranking).
+ * lab/src/lab/catalog.py (config hash), lab/src/lab/tbench (coding tasks), web/src/scoring.ts (which leads are clear).
  */
 export const Methodology = (props: Hardware) => (
   <article class="prose">
@@ -31,7 +31,7 @@ export const Methodology = (props: Hardware) => (
       <p>Hardware details appear here once results are published.</p>
     )}
 
-    <h2 id="coding">Coding: Terminal-Bench 2.1</h2>
+    <h2 id="terminal-bench">Coding: Terminal-Bench 2.1</h2>
     <p>
       <a href="https://www.tbench.ai">Terminal-Bench</a> gives a model a Linux container, a terminal and a job to do, such
       as fixing code, recovering data or setting up a server. The model works alone until it says it is done or runs out of
@@ -64,16 +64,33 @@ export const Methodology = (props: Hardware) => (
       </li>
     </ul>
 
-    <h3>The ranking</h3>
+    <h3>Which leads count</h3>
     <ul>
       <li>Tasks solved is the average over the rounds, so a task solved in one round of two counts as a half.</li>
       <li>
-        A model ranks above another only if its lead is unlikely to come from the choice of tasks. The test redraws the 41 tasks at random, with repeats, and
-        asks how often the lead would disappear. It must be less than 0.85% of the time, which is a 98.3% interval for
-        each pair of models. Otherwise the two share a rank, shown as "=1".
+        The leader clearly beats another model only if its lead is unlikely to come from the choice of tasks. The test redraws
+        the tasks at random, with repeats, and asks how often the lead would disappear. With three models that must be less
+        than 0.83% of the time. The limit gets lower with every model added, so that it stays at 95% for all the pairs together.
       </li>
-      <li>This rule was fixed before the first run.</li>
-      <li>The likely range is the 95% interval of the same redraw for one model. Two ranges can overlap even when one model is clearly better, since both models face the same tasks.</li>
+      <li>
+        Models are listed by score. The first one that the leader clearly beats is behind, and so is every model with the same
+        score or a lower one. The ones above it are too close to call.
+      </li>
+      <li>This test, at 95% for three models, was fixed before the first run.</li>
+      <li>The likely range on a model's page is the 95% interval of the same redraw for one model. Two ranges can overlap even when one model is clearly better, since both models face the same tasks.</li>
+    </ul>
+
+    <h3>Time, tokens and energy</h3>
+    <ul>
+      <li>All three are averages over every try, solved or not.</li>
+      <li>
+        <strong>Model running</strong> is the time the model took for its answers, reading the prompt included. <strong>Model
+        waiting</strong> is the rest, mostly the commands it started. An answer that was cut off when the time ran out counts as waiting
+        too, because its tokens were never reported.
+      </li>
+      <li><strong>Speed</strong> is the tokens written, thinking included, per second of model running.</li>
+      <li><strong>Energy</strong> is what the GPU used during the whole try, waiting included.</li>
+      <li>VRAM in the setup table is the highest reading of the run, from averages over five minutes.</li>
     </ul>
 
     <h3>What it can't tell you</h3>
@@ -89,7 +106,7 @@ export const Methodology = (props: Hardware) => (
 
     <h2 id="chat-benchmark">Chat benchmark</h2>
     <p>
-      Coding tasks don't show how fast a chat reply feels, so that is measured separately. Every config answers the same chat requests through its own HTTP API, the way a chat client talks to it.
+      Coding tasks don't show how fast a chat reply feels, so that is measured separately, and shown on each model's page. Every config answers the same chat requests through its own HTTP API, the way a chat client talks to it.
     </p>
     <ul>
       <li><strong>Prompts:</strong> eight real chat prompts, each answered with up to 1,024 tokens, one request at a time, streamed.</li>
@@ -163,7 +180,7 @@ export const Methodology = (props: Hardware) => (
     <p>
       Before Terminal-Bench, configs were scored on <a href="https://livebench.ai">LiveBench</a> v1, the 2024-11-25 release: 872 questions across data analysis,
       instruction following, math, reasoning and language. It didn't include
-      coding. Those results stay on the model pages, and no longer count towards the ranking.
+      coding. Those results stay on the model pages, and the benchmarks page leaves them out.
     </p>
     <ul>
       <li>Answers are graded locally by LiveBench's own scorers. Most questions score 0 or 1; some give partial credit.</li>
@@ -189,8 +206,8 @@ export const Methodology = (props: Hardware) => (
     <h2>Throttling</h2>
     <p>
       A run is flagged as throttled if the GPU reports hardware slowdown, thermal slowdown or a hardware power brake at any
-      point. Running into the card's configured power limit is expected and doesn't count. Throttled runs stay visible with a
-      tag. A throttled chat benchmark never feeds the headline numbers. A coding run lasts for hours and can touch the
+      point. Running into the card's configured power limit is expected and doesn't count. Throttled runs stay visible and
+      say so. A throttled chat benchmark never feeds the headline numbers. A coding run lasts for hours and can touch the
       thermal limit for a moment, so it still counts, and its page says how much of the run was affected.
     </p>
 

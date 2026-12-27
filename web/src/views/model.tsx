@@ -1,18 +1,19 @@
-import { tasksText, type Board } from '../board.ts';
+import { place, tasksText, type Board } from '../board.ts';
 import { DASH, date, engineLabel, gb, methodLabel, modelUrl, num, runKind } from '../format.ts';
 import {
   CHAT_COHORTS, chatHeadline, chatRows, pick,
   type ChatRow, type ConfigView, type Hardware, type MetricRow, type ModelView, type Run,
 } from '../queries.ts';
+import { likelyRange } from '../scoring.ts';
 import { Chart, HardwareFooter, Layout, Tile, telemetryChart, type ChartSpec } from './layout.tsx';
 
 const sd = (m?: MetricRow) => (m?.stddev != null ? `± ${num(m.stddev)}` : undefined);
 
 /** One config of a model. `models` are all of them, to compare it with, and `history` is every run of the config. */
 export const ModelPage = (props: {
-  model: ModelView; cfg: ConfigView; coding: Board | null; models: ModelView[]; history: Run[]; hardware: Hardware;
+  model: ModelView; cfg: ConfigView; boards: Board[]; models: ModelView[]; history: Run[]; hardware: Hardware;
 }) => {
-  const { model, cfg, coding, models, history, hardware } = props;
+  const { model, cfg, boards, models, history, hardware } = props;
   const ch = chatHeadline(cfg);
   return (
     <Layout
@@ -52,10 +53,12 @@ export const ModelPage = (props: {
       )}
       {cfg.chat?.throttled && <p class="warn">⚠ A speed run hit thermal or power-brake throttling; its numbers may be low.</p>}
 
-      <section>
-        <h2>Coding</h2>
-        <Coding cfg={cfg} coding={coding} />
-      </section>
+      {boards.map((b) => (
+        <section>
+          <h2>{b.benchmark.kind}</h2>
+          <Result cfg={cfg} b={b} />
+        </section>
+      ))}
 
       <Settings model={model} cfg={cfg} />
 
@@ -64,7 +67,7 @@ export const ModelPage = (props: {
       {cfg.liveBench.length > 0 && (
         <section>
           <h2>LiveBench</h2>
-          <p class="muted small">An older test that is no longer ranked. <a href="/methodology#livebench">What it measured</a></p>
+          <p class="muted small">An older test that the benchmarks page leaves out. <a href="/methodology#livebench">What it measured</a></p>
           <LiveBench runs={cfg.liveBench} />
         </section>
       )}
@@ -93,21 +96,23 @@ export const ModelPage = (props: {
   );
 };
 
-/** Where one config stands on the coding tasks. */
-const Coding = (props: { cfg: ConfigView; coding: Board | null }) => {
-  const { cfg, coding } = props;
-  const s = coding?.standings.find((x) => x.cfg.id === cfg.id);
-  if (!coding || !s) return <p class="muted">Not measured yet.</p>;
+/** How one config did on a benchmark. */
+const Result = ({ cfg, b }: { cfg: ConfigView; b: Board }) => {
+  const s = b.standings.find((x) => x.cfg.id === cfg.id);
+  if (!s) return <p class="muted">Not tested.</p>;
+  const { item } = b.benchmark;
+  const [where, why] = place(b, s);
+  const range = likelyRange(s.shares);
   return (
     <>
       <section class="tiles">
-        <Tile label="Tasks solved" value={tasksText(s.solved)} unit={`of ${coding.tasks.length}`} note={`likely range ${tasksText(s.range.lo)} to ${tasksText(s.range.hi)}`} />
-        <Tile label="Rank" value={s.tied ? `=${s.rank}` : String(s.rank)} unit={`of ${coding.standings.length}`} note={s.tied ? 'too close to call' : undefined} />
-        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${coding.tasks.length * coding.rounds} tries`} note="solved anyway if the tests pass" />
-        <Tile label="Median time per task" value={num(s.minutes, 1)} unit="min" />
+        <Tile label={`${item[0].toUpperCase()}${item.slice(1)}s solved`} value={tasksText(s.solved)} unit={`of ${b.tasks}`} note={`likely range ${tasksText(range.lo)} to ${tasksText(range.hi)}`} />
+        {b.standings.length > 1 && <Tile label={`Among ${b.standings.length} models`} value={where} note={why} />}
+        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${b.tasks * b.rounds} tries`} note="solved anyway if the tests pass" />
+        <Tile label={`Time per ${item}`} value={num(s.minutes.total, 1)} unit="min" />
         <Tile label="Generation while working" value={num(s.tps, 0)} unit="t/s" note="includes reading prompts" />
       </section>
-      <p class="muted small"><a href={`/runs/${s.run.id}`}>Every task of this run</a> · <a href="/benchmarks?view=coding">Compare models</a> · <a href="/methodology#coding">How it's measured</a></p>
+      <p class="muted small"><a href={`/runs/${s.run.id}`}>Every {item} of this run</a> · <a href={`/benchmarks#${b.tier}`}>Compare models</a> · <a href={`/methodology#${b.tier}`}>How it's measured</a></p>
     </>
   );
 };

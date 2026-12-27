@@ -16,7 +16,7 @@ export type ChartSpec = {
   links?: string[];
   series: {
     label: string;
-    /** Which --series color. */
+    /** 1 is the accent color, 2 a paler one. */
     slot: number;
     data: (number | null)[] | { x: number; y: number }[];
     stddev?: (number | null)[];
@@ -26,7 +26,7 @@ export type ChartSpec = {
 export type Tab = 'home' | 'benchmarks';
 
 const DEFAULT_DESCRIPTION =
-  'Open-weight language models on a single RTX 3090, ranked by the coding tasks they solve, with chat generation speed, VRAM and tokens per joule measured separately.';
+  'Open-weight language models on a single RTX 3090: how many tasks each one solves, and the time, energy and VRAM it takes.';
 
 /** Page shell: header nav, Open Graph tags, and the chart scripts only on pages that draw charts. */
 export const Layout = (props: {
@@ -57,14 +57,16 @@ export const Layout = (props: {
           <meta property="og:description" content={description} />
           {publicOrigin && <meta property="og:url" content={`${publicOrigin}${props.path}`} />}
           <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+          <link rel="preload" href="/static/young-serif-latin.woff2" as="font" type="font/woff2" crossorigin="" />
+          <link rel="preload" href="/static/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin="" />
           <link rel="stylesheet" href="/static/style.css" />
         </head>
         <body>
           <header class="site">
             <a href="/" class="brand">Local Inference</a>
-            <nav class="site-tabs" aria-label="Sections">
+            <nav aria-label="Sections">
               <a href="/benchmarks" aria-current={props.tab === 'benchmarks' ? 'page' : undefined}>Benchmarks</a>
-              {chatUrl && <a href={chatUrl}>Chat ↗</a>}
+              {chatUrl && <a href={chatUrl}>Chat</a>}
             </nav>
           </header>
           <main>{props.children}</main>

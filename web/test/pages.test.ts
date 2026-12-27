@@ -61,9 +61,7 @@ test('benchmarks, methodology, model and run pages render', async () => {
   const bench = await get(app, '/benchmarks');
   assert.equal(bench.status, 200);
   assert.match(bench.html, /aria-current="page">Benchmarks</);
-  assert.match(bench.html, /Gemma 3 4B IT W4A16/);
-  assert.match(bench.html, /Every number comes from the chat benchmark/);
-  assert.match(bench.html, /chart\.umd\.min\.js/);
+  assert.match(bench.html, /No published results yet/, 'the chat benchmark is on the model pages');
 
   const method = await get(app, '/methodology');
   assert.equal(method.status, 200);
@@ -90,7 +88,7 @@ test('unknown pages get the branded 404, and the pages app has no API at all', a
   }
 });
 
-test('throttled runs are tagged and never feed the headline numbers', async () => {
+test('throttled runs are marked and never feed the headline numbers', async () => {
   const db = seeded();
   ingest(db, bundle({ runId: '5e8d2a1b-3c4d-4e5f-8a9b-0c1d2e3f4a5b', sha: 'sha-hot', configHash: 'hash-hot', configSlug: 'hot', throttled: true, decode: 999 }), false);
   const app = createPagesApp(db, probe('up'));
@@ -99,25 +97,9 @@ test('throttled runs are tagged and never feed the headline numbers', async () =
   assert.doesNotMatch(home.html, /999/);
   assert.match(home.html, /Fastest chat generation[\s\S]*176/);
 
-  const best = await get(app, '/benchmarks');
-  assert.doesNotMatch(best.html, /999/, 'the per-model row uses the non-throttled config');
-
-  const all = await get(app, '/benchmarks?all=1');
-  assert.match(all.html, /class="tag">throttled</);
-});
-
-test('the speed tab keeps the table and the chat chart', async () => {
-  const app = createPagesApp(scoredDb(), probe('up'));
-  const { html } = await get(app, '/benchmarks?view=speed');
-  assert.match(html, /aria-current="page">Speed</);
-  assert.match(html, /Chat t\/s ↓/, 'chat speed is the default sort');
-  assert.match(html, /data-chart="chart-chat"/);
-});
-
-test('without coding results the benchmarks page falls back to speed, and says so on the coding tab', async () => {
-  const app = createPagesApp(scoredDb(), probe('up'));
-  assert.match((await get(app, '/benchmarks')).html, /aria-current="page">Speed</);
-  assert.match((await get(app, '/benchmarks?view=coding')).html, /No coding results published yet/);
+  const model = await get(app, `/m/${MODEL}`);
+  assert.match(model.html, /Chat generation<\/div><div class="tile-value">176</, 'a model opens on a config that was not throttled');
+  assert.match((await get(app, `/m/${MODEL}?c=hot`)).html, /throttling; its numbers may be low/);
 });
 
 test('the model page shows every LiveBench result of a config', async () => {
@@ -135,11 +117,11 @@ test('an evals run page lists its results', async () => {
   assert.match(html, /24\.0%/);
 });
 
-test('every script the pages load is actually served', async () => {
+test('every script, style and font a page loads is actually served', async () => {
   const app = createPagesApp(scoredDb(), probe('up'));
-  const pages = [await get(app, '/benchmarks'), await get(app, '/benchmarks?view=speed'), await get(app, `/m/${MODEL}`)];
-  const srcs = new Set(pages.flatMap((p) => [...p.html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1])));
-  assert.ok(srcs.has('/static/charts.js'));
+  const { html } = await get(app, `/m/${MODEL}`);
+  const srcs = [...html.matchAll(/(?:<script src|<link rel="(?:preload|stylesheet|icon)" href)="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(srcs.includes('/static/charts.js') && srcs.includes('/static/host-grotesk-latin.woff2'));
   for (const src of srcs) {
     assert.equal((await app.request(src)).status, 200, src);
   }
@@ -159,15 +141,6 @@ test('status.json serves the fastest chat generation, and 404s with no speed res
   assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
   assert.deepEqual(await res.json(), { decode_tok_s: 175.9 });
   assert.equal((await createPagesApp(openDb(':memory:'), probe('up')).request('/status.json')).status, 404);
-});
-
-test('the speed table sorts on chat speed', async () => {
-  const { html } = await get(createPagesApp(chatDb(), probe('up')), '/benchmarks?view=speed&all=1');
-  assert.match(html, /TTFT ms/);
-  const gemma = html.indexOf('>Gemma 3 4B IT W4A16</a>');
-  const fast = html.indexOf('Qwen3.8 27B W4A16 AutoRound (fast)</a>');
-  assert.ok(gemma > 0 && fast > gemma, 'rows ordered by chat t/s: 175.9, then 124.4');
-  assert.match(html, /<td class="">vLLM<\/td>/);
 });
 
 test('a model page shows the chat benchmark and compares the configs of its base model', async () => {
@@ -210,7 +183,7 @@ test('public pages never show tailnet addresses, local paths or emails', async (
   const db = scoredDb();
   ingest(db, qwenBundle(), false);
   const app = createPagesApp(db, probe('up'));
-  for (const path of ['/', '/benchmarks', '/benchmarks?view=speed&all=1', '/methodology', `/m/${MODEL}?c=default`, `/m/${QWEN_MODEL}`,
+  for (const path of ['/', '/benchmarks', '/methodology', `/m/${MODEL}?c=default`, `/m/${QWEN_MODEL}`,
     `/runs/${RUN}`, `/runs/${QUICK_RUN}`, '/runs/8b8b8b8b-1111-4222-8333-444444444444', '/no-such-page']) {
     const { status, html } = await get(app, path);
     assert.equal(status, path === '/no-such-page' ? 404 : 200, path);

@@ -1,11 +1,9 @@
 // The parts of lab/src/lab/schema.py's RunBundle that the site keeps; anything else in a bundle is dropped.
 // Bump SCHEMA_VERSION on both sides together.
 import { z } from 'zod';
+import { BENCHMARKS } from './benchmarks.ts';
 
 export const SCHEMA_VERSION = 3;
-
-/** The tier of a Terminal-Bench run. */
-export const CODING_TIER = 'terminal-bench';
 
 const num = z.number();
 const optNum = z.number().nullable().default(null);
@@ -96,7 +94,7 @@ export const EvalResult = z.object({
   attempts_per_task: optInt,
 });
 
-/** One graded try at one Terminal-Bench task. */
+/** One graded try at one task of a benchmark. */
 export const TaskAttempt = z.object({
   task: z.string(),
   category: z.string(),
@@ -149,11 +147,13 @@ export const IngestBody = z.object({
   attempts: z.array(TaskAttempt).default([]),
 }).superRefine((b, ctx) => {
   if (b.run.kind !== 'evals') return;
-  if (!['quick', 'deep', CODING_TIER].includes(b.run.tier ?? '')) {
-    ctx.addIssue({ code: 'custom', path: ['run', 'tier'], message: `evals runs need tier 'quick', 'deep' or '${CODING_TIER}'` });
+  const tier = b.run.tier ?? '';
+  const known = ['quick', 'deep', ...BENCHMARKS.keys()];
+  if (!known.includes(tier)) {
+    ctx.addIssue({ code: 'custom', path: ['run', 'tier'], message: `evals runs need one of these tiers: ${known.join(', ')}` });
   }
-  if ((b.run.tier === CODING_TIER) !== b.attempts.length > 0) {
-    ctx.addIssue({ code: 'custom', path: ['attempts'], message: `a '${CODING_TIER}' run carries its attempts, and no other run does` });
+  if (BENCHMARKS.has(tier) !== b.attempts.length > 0) {
+    ctx.addIssue({ code: 'custom', path: ['attempts'], message: `a run of ${[...BENCHMARKS.keys()].join(' or ')} carries its attempts, and no other run does` });
   }
 });
 

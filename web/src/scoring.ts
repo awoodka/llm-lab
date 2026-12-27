@@ -1,8 +1,5 @@
 /** Whether one model's lead over another is more than luck, and how far a score could move with other tasks. */
 
-/** 95% over the three pairs that three models make. Same as CONFIDENCE in lab/src/lab/tbench/report.py. */
-const PAIR_CONFIDENCE = 0.983;
-
 /**
  * Every total that drawing as many tasks as there are, with replacement, can give, and its chance. Worked out exactly,
  * one draw at a time, so no random seed decides a close call.
@@ -22,10 +19,15 @@ function resampledTotals(perTask: number[]): [total: number, chance: number][] {
   return [...totals].sort((a, b) => a[0] - b[0]);
 }
 
-/** Whether `a` is clearly better than `b`: both hold the share of rounds that solved each task, in the same task order. */
-export function beats(a: number[], b: number[]): boolean {
+/**
+ * Whether `a` is clearly better than `b`: both hold the share of rounds that solved each task, in the same task order.
+ * The 95% holds for all the pairs that `models` models make, so the more there are, the surer each pair has to be. The
+ * lab's own report always uses the level for three models, CONFIDENCE in lab/src/lab/tbench/report.py.
+ */
+export function beats(a: number[], b: number[], models: number): boolean {
+  const pairs = (models * (models - 1)) / 2;
   const notAhead = resampledTotals(a.map((x, i) => x - b[i])).reduce((sum, [total, chance]) => (total <= 0 ? sum + chance : sum), 0);
-  return notAhead < (1 - PAIR_CONFIDENCE) / 2;
+  return notAhead < 0.05 / pairs / 2;
 }
 
 /** The tasks solved that 95 of 100 equally hard sets of tasks would give. */

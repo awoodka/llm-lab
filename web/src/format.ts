@@ -1,6 +1,6 @@
-import { CODING_TIER } from './contract.ts';
+import { BENCHMARKS } from './benchmarks.ts';
 
-export const DASH = '—';
+export const DASH = '–';
 
 export function num(v: number | null | undefined, digits?: number): string {
   if (v == null || Number.isNaN(v)) return DASH;
@@ -40,7 +40,7 @@ export function methodLabel(method: string): string {
 /** How a run was measured, for history tables and run pages. */
 export function runKind(r: { kind: string; tier: string | null }): string {
   if (r.kind === 'speed') return 'chat benchmark';
-  return r.tier === CODING_TIER ? 'Terminal-Bench' : `${r.kind} (${r.tier})`;
+  return BENCHMARKS.get(r.tier ?? '')?.name ?? `${r.kind} (${r.tier})`;
 }
 
 export function modelUrl(slug: string, configSlug?: string): string {

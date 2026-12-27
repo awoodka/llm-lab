@@ -1,5 +1,6 @@
 import type { z } from 'zod';
-import { CODING_TIER, TaskAttempt } from './contract.ts';
+import { BENCHMARKS } from './benchmarks.ts';
+import { TaskAttempt } from './contract.ts';
 import type { Db } from './db.ts';
 import type { HostedRow, PauseRow } from './status.ts';
 
@@ -45,14 +46,18 @@ export type Run = {
   engine: string;
   engine_version: string | null;
   commit_sha: string | null;
+  /** The GitHub project, `owner/name`, and commit whose script starts the model. */
+  launcher_repo: string | null;
+  launcher_commit: string | null;
   driver: string;
+  gpu_vram_mb: number;
   config_slug: string;
   config_name: string;
   model_slug: string;
   model_name: string;
   metrics: MetricRow[];
   evals: EvalRow[];
-  /** Terminal-Bench runs only: every graded try, in the order they ran. */
+  /** Benchmark runs only: every graded try, in the order they ran. */
   attempts: Attempt[];
   telemetry: Record<string, number>[];
   raw: Row;
@@ -69,8 +74,8 @@ export type ConfigView = {
   chat: Run | null;
   /** The quick run, then the deep one, of those there are. */
   liveBench: Run[];
-  /** The latest Terminal-Bench run. */
-  coding: Run | null;
+  /** The latest run of each benchmark, of those there are. */
+  benchmarks: Run[];
 };
 
 export type ModelView = {
@@ -90,7 +95,8 @@ export type ModelView = {
 
 const RUN_SQL = `
   SELECT r.id, r.kind, r.tier, r.started_at, r.duration_s, r.throttled, r.cli_args, r.lab_version, r.telemetry_json, r.raw_json,
-         e.engine, e.version AS engine_version, e.commit_sha, h.driver,
+         e.engine, e.version AS engine_version, e.commit_sha, h.driver, h.gpu_vram_mb,
+         e.extra_json ->> 'launcher_repo' AS launcher_repo, e.extra_json ->> 'launcher_commit' AS launcher_commit,
          c.slug AS config_slug, c.name AS config_name, m.slug AS model_slug, m.name AS model_name
   FROM runs r
   JOIN engine_builds e ON e.id = r.engine_build_id
@@ -111,7 +117,7 @@ function toRun(db: Db, { telemetry_json, raw_json, ...r }: Row): Run {
   } as Run;
 }
 
-/** Latest run of a kind and tier. Throttling skews a speed run, so an unthrottled one goes first there; coding and LiveBench runs count either way. */
+/** Latest run of a kind and tier. Throttling skews a speed run, so an unthrottled one goes first there; the others count either way. */
 function latestRun(db: Db, configId: number, kind: Run['kind'], tier: string | null): Run | null {
   const order = kind === 'speed' ? 'r.throttled, r.started_at DESC' : 'r.started_at DESC';
   const r = db
@@ -130,7 +136,7 @@ function toModel(db: Db, { base_slug, base_name, params_b, active_params_b, arch
       params: JSON.parse(params_json),
       chat: latestRun(db, c.id, 'speed', null),
       liveBench: ['quick', 'deep'].flatMap((tier) => latestRun(db, c.id, 'evals', tier) ?? []),
-      coding: latestRun(db, c.id, 'evals', CODING_TIER),
+      benchmarks: [...BENCHMARKS.keys()].flatMap((tier) => latestRun(db, c.id, 'evals', tier) ?? []),
     })),
   } as ModelView;
 }
