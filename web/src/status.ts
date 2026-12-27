@@ -38,8 +38,8 @@ export function modelProbe(url: string | undefined, fetchImpl: typeof fetch = fe
   };
 }
 
-/** The chat model, once the site has a run of it. */
-export type HostedRow = { model_slug: string; model_name: string } | null;
+/** The chat model. The site knows its slug and name once it has a run of it. */
+export type HostedRow = { ref: string | null; model_slug: string | null; model_name: string | null } | null;
 
 export type PauseRow = {
   paused: number;
@@ -54,6 +54,8 @@ export type PauseRow = {
 /** Why the model is down while something else holds the GPU. */
 export const PAUSE_REASONS = ['bench', 'evals', 'serve'] as const;
 export type PauseReason = (typeof PAUSE_REASONS)[number];
+/** What the GPU is doing to a model meanwhile. */
+export const PAUSE_TEXT: Record<PauseReason, string> = { bench: 'benchmarking', evals: 'running capability evals on', serve: 'testing' };
 
 /** `starting` isn't a pause: the model is loading. That can take minutes, and a probe alone would say offline. */
 export const STARTING_FRESH_MS = 20 * 60 * 1000;
