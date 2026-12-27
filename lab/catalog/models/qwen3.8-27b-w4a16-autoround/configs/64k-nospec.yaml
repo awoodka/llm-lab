@@ -1,0 +1,23 @@
+slug: 64k-nospec
+name: 64k ctx, no speculative decoding
+notes: 'Comparison arm: the hosted config''s launcher and knobs with SPEC=off, on the base W4A16
+  weights. With SPEC=off the launcher ignores KV_MEM, DFLASH_TOKENS and LOOKUP and sizes the KV
+  pool from GPU_UTIL alone.'
+params:
+  launcher: single-user/start_qwen.sh
+  launcher_commit: bae2023ffc98753d337d2d2041784a277599a4c4
+  ctx: 65536
+  spec: 'off'
+  ctx_profile: fast
+  prefix_cache: true
+  kv_mem: 5583457484
+  max_seqs: 8
+  gpu_util: 0.93
+  dflash_tokens: 7
+  lookup: true
+  tools: true
+  vision: false
+  load_format: auto
+  env: {}
+  extra_args: []
+eval_overrides: {}

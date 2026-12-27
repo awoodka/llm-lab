@@ -1,0 +1,22 @@
+slug: 256k-dflash-chat
+name: 256k ctx, DFlash speculative decoding, for chat
+notes: The hosted chat. The benchmarked 256k-dflash config with two changes. A prompt cache of 4 GB in host memory keeps
+  a conversation while the one request slot answers Open WebUI's title and tag requests. And the system prompt gets
+  today's date from the server's clock. run.sh would fix it at launch, and this server runs for weeks.
+params:
+  repo: NevermindNilas/glimmer-turbo
+  commit: d5837e4df34aa265ec292a3c0cb5f7c82d5e4c98
+  checkout: glimmer-turbo-d5837e4
+  script: run.sh
+  stamp: llama.cpp/.glimmer-turbo
+  weights_env: MODELS
+  ctx_env: CTX
+  ctx: 262144
+  env: {}
+  extra_args:
+  - --cache-ram
+  - '4096'
+  - --min-p
+  - '0'
+  - --chat-template-kwargs
+  - '{"current_date": null}'

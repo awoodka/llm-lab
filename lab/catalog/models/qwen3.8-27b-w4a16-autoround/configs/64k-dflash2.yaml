@@ -1,0 +1,23 @@
+slug: 64k-dflash2
+name: 64k ctx, DFlash2 speculative decoding
+notes: 'Comparison arm: the settings of qwen3.8-27b-w4a16-autoround-fast/64k-dflash2 on the base
+  W4A16 weights instead of the fast variant.'
+params:
+  launcher: single-user/start_qwen.sh
+  launcher_commit: bae2023ffc98753d337d2d2041784a277599a4c4
+  ctx: 65536
+  spec: dflash2
+  ctx_profile: fast
+  prefix_cache: true
+  kv_mem: 5583457484
+  max_seqs: 8
+  gpu_util: 0.93
+  dflash_tokens: 7
+  lookup: true
+  tools: true
+  vision: false
+  draft: models/Qwen3.8-27B-DFlash2-W4A16
+  load_format: auto
+  env: {}
+  extra_args: []
+eval_overrides: {}

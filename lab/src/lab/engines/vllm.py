@@ -1,8 +1,11 @@
-"""vLLM engine: the syv-ai single-user launcher (patched vLLM 0.28.0, W4A16 AutoRound, DFlash2 speculative decoding).
+"""vLLM engine, two ways to launch from a pinned syv-ai checkout (patched vLLM 0.28.0).
 
-The lab never calls `vllm serve` itself. It runs the pinned checkout's launcher with every knob set as an
-environment variable, because the launcher derives a dozen coupled flags and env vars from those knobs.
-`--served-model-name` goes in EXTRA_ARGS, which the launcher places after its own, so the lab's id wins.
+A config with a `launcher` (VllmParams) runs the checkout's Qwen3.8 launcher with every knob set as an environment
+variable, because the launcher derives a dozen coupled flags and env vars from those knobs. `--served-model-name`
+goes in EXTRA_ARGS, which the launcher places after its own, so the lab's id wins.
+
+Any other config (ServeParams) is a plain `vllm serve` from the same checkout's venv, for any model, with every
+flag rendered by the lab and LoRA adapters served beside the base under their own ids.
 
 The launcher binds 0.0.0.0 unless HOST is set, and reads `api_key.txt` if it exists; the lab always sets HOST
 and refuses a checkout with a key file, since neither the lab nor Open WebUI would send the key.
@@ -21,8 +24,8 @@ from typing import Any
 import httpx
 
 from lab import catalog, paths
-from lab.catalog import ConfigSpec, ModelSpec, VllmParams
-from lab.engines.base import SHARED_SAMPLING_FIELDS, Warmup
+from lab.catalog import Adapter, ConfigSpec, ModelSpec, ScriptParams, ServeParams, VllmParams
+from lab.engines.base import SHARED_SAMPLING_FIELDS, Warmup, git
 from lab.schema import EngineBuild
 
 #: Native in vLLM 0.28.0; the launcher repo keeps it in the series for older installs.
@@ -41,6 +44,43 @@ class CheckoutMismatch(RuntimeError):
 
 def _flag(on: bool) -> str:
     return "1" if on else "0"
+
+
+def serve_args(model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int, weights: str, adapters: dict[str, str]) -> list[str]:
+    """`vllm serve` arguments for a ServeParams config: every flag from the config, none from vLLM's defaults."""
+    p = cfg.params
+    assert isinstance(p, ServeParams)
+    args = [
+        "serve", weights, "--served-model-name", f"{model.slug}/{cfg.slug}", "--host", host, "--port", str(port),
+        "--max-model-len", str(p.ctx), "--gpu-memory-utilization", str(p.gpu_util),
+        "--max-num-seqs", str(p.max_seqs), "--max-num-batched-tokens", str(p.max_batched_tokens),
+        "--enable-prefix-caching" if p.prefix_cache else "--no-enable-prefix-caching",
+        "--dtype", p.dtype, "--kv-cache-dtype", p.kv_cache_dtype, "--load-format", p.load_format,
+    ]  # fmt: skip
+    if p.reasoning_parser:
+        args += ["--reasoning-parser", p.reasoning_parser]
+    if p.tool_parser:
+        args += ["--enable-auto-tool-choice", "--tool-call-parser", p.tool_parser]
+    if adapters:
+        args += ["--enable-lora", "--lora-modules", *(f"{n}={path}" for n, path in adapters.items()),
+                 "--max-loras", str(len(adapters)), "--max-lora-rank", str(p.max_lora_rank)]
+    return args + p.extra_args
+
+
+def resolve_adapter(name: str, a: Adapter, max_rank: int) -> Path:
+    """The adapter's directory, refused unless its weights are the bytes the config pins and its rank fits."""
+    path = Path(a.path) if Path(a.path).is_absolute() else paths.ADAPTERS / a.path
+    weights = path / "adapter_model.safetensors"
+    digest = hashlib.sha256()
+    with open(weights, "rb") as fh:
+        while chunk := fh.read(1 << 24):
+            digest.update(chunk)
+    if digest.hexdigest() != a.sha256:
+        raise ValueError(f"adapter {name!r}: {weights} has sha256 {digest.hexdigest()[:12]}, the config pins {a.sha256[:12]}")
+    rank = json.loads((path / "adapter_config.json").read_text()).get("r", 0)
+    if rank > max_rank:
+        raise ValueError(f"adapter {name!r} has rank {rank}, above the config's max_lora_rank {max_rank}")
+    return path
 
 
 #: vLLM's own request vocabulary that steers generation, on top of the shared set.
@@ -62,7 +102,8 @@ class VllmDialect:
 
     sampling_fields = SHARED_SAMPLING_FIELDS | VLLM_SAMPLING_FIELDS
 
-    def __init__(self, served_model: str, weights_dir: Path, params: VllmParams, build: EngineBuild | None = None):
+    def __init__(self, served_model: str, weights_dir: Path, params: VllmParams | ServeParams | ScriptParams,
+                 build: EngineBuild | None = None):
         self.served_model = served_model
         self.weights_dir = weights_dir
         self.params = params
@@ -86,58 +127,34 @@ class VllmDialect:
         r.raise_for_status()
         return int(r.json()["count"])
 
+    def count_reasoning(self, client: httpx.Client, upstream: str, text: str) -> int | None:
+        """None: usage.completion_tokens_details carries it."""
+        return None
+
     def cache_scope(self, scope: str) -> dict[str, Any]:
         """One salt per task attempt: vLLM's prefix cache is global, so without this a task could be
         charged for a prefill another task already paid for, and a retry would inherit its own first try."""
         return {"cache_salt": hashlib.sha256(scope.encode()).hexdigest()[:32]}
 
-    def _chat(self, client: httpx.Client, upstream: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = client.post(f"{upstream}/v1/chat/completions", json={"model": self.served_model, **body,
-                                                                 "cache_salt": uuid.uuid4().hex})
-        r.raise_for_status()
-        return r.json()
-
-    def warmup(self, client: httpx.Client, upstream: str, model_id: str, *, tools: bool) -> Warmup:
-        """Pay the first request's one-off costs, and check that a tool call comes back as a tool call.
-
-        The wrong --tool-call-parser does not fail: the call arrives as ordinary text, which a tool
-        benchmark scores as a model that cannot use tools. Better to find out here than after a tier.
-        """
+    def warmup(self, client: httpx.Client, upstream: str, model_id: str) -> Warmup:
         started = time.monotonic()
-        replies = 0
-        self._chat(client, upstream, {"messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 32})
-        replies += 1
-        tool_calls = None
-        if tools:
-            data = self._chat(client, upstream, {
-                "messages": [{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
-                "tools": [{"type": "function", "function": {
-                    "name": "get_weather", "description": "Current weather for a city",
-                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
-                }}],
-                "tool_choice": "auto", "max_tokens": 256,
-            })
-            choice = (data.get("choices") or [{}])[0]
-            tool_calls = bool((choice.get("message") or {}).get("tool_calls")) or choice.get("finish_reason") == "tool_calls"
-            replies += 1
-        return Warmup(seconds=round(time.monotonic() - started, 2), replies=replies, tool_calls=tool_calls)
+        client.post(f"{upstream}/v1/chat/completions", json={
+            "model": self.served_model, "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 32,
+            "cache_salt": uuid.uuid4().hex,
+        }).raise_for_status()
+        return Warmup(seconds=round(time.monotonic() - started, 2), replies=1)
 
     def _generation_config(self) -> dict[str, Any]:
         """What vLLM will actually sample with: the model's generation config, then the launch's overrides."""
-        try:
-            gen = json.loads((self.weights_dir / "generation_config.json").read_text())
-        except (OSError, json.JSONDecodeError):
-            gen = {}
+        path = self.weights_dir / "generation_config.json"
+        gen = json.loads(path.read_text()) if path.is_file() else {}
         args = self.params.extra_args
         if "--override-generation-config" in args:
-            try:
-                gen.update(json.loads(args[args.index("--override-generation-config") + 1]))
-            except (IndexError, json.JSONDecodeError):
-                pass
+            gen.update(json.loads(args[args.index("--override-generation-config") + 1]))
         return {k: gen[k] for k in GENERATION_KEYS if k in gen}
 
-    def props(self, client: httpx.Client, upstream: str, warmup: Warmup | None = None) -> dict[str, Any]:
-        """The /props llama-server would have given, assembled from what vLLM does expose.
+    def props(self, client: httpx.Client, upstream: str) -> dict[str, Any]:
+        """How the server is set up, assembled from what vLLM exposes.
 
         Only the served id and context length are taken from the model card: its `root` is a local path,
         and a run publishes file names, never paths.
@@ -153,27 +170,13 @@ class VllmDialect:
             "n_ctx": card.get("max_model_len"),
             "served_model": card.get("id"),
             "total_slots": self.params.max_seqs,
-            "build_info": f"vllm {self.build.version}" + (f" ({self.build.commit_sha})" if self.build and self.build.commit_sha else "")
+            "build_info": f"vllm {self.build.version}" + (f" ({self.build.commit_sha})" if self.build.commit_sha else "")
             if self.build else None,
-            "chat_template_caps": {
-                "supports_tools": tools,
-                "supports_tool_calls": bool(warmup.tool_calls) if warmup and warmup.tool_calls is not None else tools,
-            },
+            "chat_template_caps": {"supports_tools": tools, "supports_tool_calls": tools},
         }
 
-    def eval_launch(self, cfg: ConfigSpec, parallel: int) -> tuple[ConfigSpec, dict[str, Any]]:
-        """Nothing to relaunch: the context is per request and the slots are already there.
 
-        That is the point — a parallel eval measures exactly the config that serves chat.
-        """
-        seats = cfg.params.max_seqs
-        if parallel > seats:
-            raise ValueError(f"--parallel {parallel} wants more than this config's {seats} slots (max_seqs); "
-                             "serving more would be a different config from the one that serves chat")
-        return cfg, {"parallel": parallel} if parallel > 1 else {}
-
-
-def checkout_for(commit: str | None) -> Path:
+def checkout_for(commit: str) -> Path:
     """The launcher checkout a config's pinned commit runs from.
 
     ~/qwen-serving-<commit[:7]> when that directory exists and is not what ~/qwen-serving already points at,
@@ -182,7 +185,7 @@ def checkout_for(commit: str | None) -> Path:
     wrong directory fails loudly instead of launching other code.
     """
     base = paths.QWEN_SERVING
-    if paths.QWEN_SERVING_FROM_ENV or not commit:
+    if paths.QWEN_SERVING_FROM_ENV:
         return base
     named = base.parent / f"{base.name}-{commit[:7]}"
     if named.is_dir() and not (base.exists() and named.resolve() == base.resolve()):
@@ -194,16 +197,13 @@ class Vllm:
     name = "vllm"
     boot_timeout_s = 1500
 
-    def __init__(self, root: Path | None = None):
-        self.root = root or paths.QWEN_SERVING
+    def __init__(self, root: Path):
+        self.root = root
 
     # -- checkout ----------------------------------------------------------------
-    def _git(self, *args: str) -> str:
-        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True).stdout.strip()
-
-    def check_checkout(self, p: VllmParams) -> None:
+    def check_checkout(self, p: VllmParams | ServeParams) -> None:
         """Refuse to launch anything but the pinned commit, or a checkout that would demand an API key."""
-        head = self._git("rev-parse", "HEAD")
+        head = git(self.root, "rev-parse", "HEAD")
         if head != p.launcher_commit:
             raise CheckoutMismatch(
                 f"{self.root} is at {head[:12] or 'no commit'}, but the config pins {p.launcher_commit[:12]}: "
@@ -216,7 +216,6 @@ class Vllm:
     # -- server ------------------------------------------------------------------
     def launch_env(self, model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int, weights: str, draft: str | None) -> dict[str, str]:
         p = cfg.params
-        assert isinstance(p, VllmParams)
         extra = ["--served-model-name", f"{model.slug}/{cfg.slug}", "--load-format", p.load_format]
         if not p.prefix_cache:
             extra.append("--no-enable-prefix-caching")
@@ -250,10 +249,18 @@ class Vllm:
         env["EXTRA_ARGS"] = " ".join(extra)
         return env
 
+    def serve_env(self, p: ServeParams) -> list[str]:
+        if clash := sorted({"CUDA_HOME", "VLLM_API_KEY"} & set(p.env)):
+            raise ValueError(f"params.env may not set {', '.join(clash)}")
+        return [f"CUDA_HOME={paths.CUDA_HOME}", *(f"{k}={v}" for k, v in p.env.items())]
+
     def server_argv(self, model: ModelSpec, cfg: ConfigSpec, *, host: str, port: int) -> list[str]:
         p = cfg.params
-        assert isinstance(p, VllmParams)
         self.check_checkout(p)
+        if isinstance(p, ServeParams):
+            adapters = {n: str(resolve_adapter(n, a, p.max_lora_rank)) for n, a in p.lora.items()}
+            args = serve_args(model, cfg, host=host, port=port, weights=str(catalog.resolve_model_path(model)), adapters=adapters)
+            return ["env", "-u", "VLLM_API_KEY", *self.serve_env(p), str(self.root / "venv/bin/vllm"), *args]
         weights = str(catalog.resolve_model_path(model))
         draft = str(self.root / p.draft) if p.draft else None
         env = self.launch_env(model, cfg, host=host, port=port, weights=weights, draft=draft)
@@ -261,12 +268,12 @@ class Vllm:
 
     def display_command(self, model: ModelSpec, cfg: ConfigSpec) -> str:
         p = cfg.params
-        assert isinstance(p, VllmParams)
+        if isinstance(p, ServeParams):
+            weights = model.source.path or model.source.repo or model.slug
+            args = serve_args(model, cfg, host="127.0.0.1", port=8080, weights=weights, adapters={n: a.path for n, a in p.lora.items()})
+            return shlex.join([*self.serve_env(p), "vllm", *args])
         env = self.launch_env(model, cfg, host="127.0.0.1", port=8080, weights=model.source.path or model.slug, draft=p.draft)
         return shlex.join([*(f"{k}={v}" for k, v in env.items()), p.launcher])
-
-    def render_files(self, model: ModelSpec, cfg: ConfigSpec) -> dict[str, str]:
-        return {}
 
     def request_extras(self) -> dict:
         return {"cache_salt": uuid.uuid4().hex}
@@ -274,23 +281,7 @@ class Vllm:
     server_log_name = "vllm-server.log"
 
     def dialect(self, model: ModelSpec, cfg: ConfigSpec) -> VllmDialect:
-        p = cfg.params
-        assert isinstance(p, VllmParams)
-        build = None
-        try:
-            build = self.build_info()
-        except Exception:  # noqa: BLE001 - provenance only; a run must not fail because git is unhappy
-            pass
-        return VllmDialect(served_model=f"{model.slug}/{cfg.slug}",
-                           weights_dir=catalog.resolve_model_path(model), params=p, build=build)
-
-    @staticmethod
-    def served_model(base_url: str) -> dict:
-        """The one model the server lists: its id and max_model_len."""
-        data = httpx.get(f"{base_url}/v1/models", timeout=10).raise_for_status().json()["data"]
-        if len(data) != 1:
-            raise RuntimeError(f"expected one served model, got {[m.get('id') for m in data]}")
-        return data[0]
+        return VllmDialect(f"{model.slug}/{cfg.slug}", catalog.resolve_model_path(model), cfg.params, self.build_info())
 
     # -- identity ----------------------------------------------------------------
     def _site_packages(self) -> Path:
@@ -325,7 +316,7 @@ class Vllm:
 
     def launcher_repo(self) -> str:
         """owner/name of the checkout's GitHub origin, so a run from a fork records the fork."""
-        m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", self._git("remote", "get-url", "origin"))
+        m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", git(self.root, "remote", "get-url", "origin"))
         return m.group(1) if m else "syv-ai/qwen38-27b-rtx3090"
 
     def build_info(self) -> EngineBuild:
@@ -335,8 +326,8 @@ class Vllm:
         applied, missing = self.patch_status()
         extra: dict = {
             "launcher_repo": self.launcher_repo(),
-            "launcher_commit": self._git("rev-parse", "HEAD") or None,
-            "dirty": bool(self._git("status", "--porcelain", "--untracked-files=no")),
+            "launcher_commit": git(self.root, "rev-parse", "HEAD") or None,
+            "dirty": bool(git(self.root, "status", "--porcelain", "--untracked-files=no")),
             "patch_series_sha256": hashlib.sha256((self.root / "patches/series").read_bytes()).hexdigest(),
             "patches_applied": applied,
             "patches_missing": missing,
@@ -351,5 +342,5 @@ class Vllm:
                 extra["cuda_toolkit"] = m.group(1)
         except FileNotFoundError:
             pass
-        return EngineBuild(engine=self.name, version=versions.get("vllm"), commit_sha=self._git("rev-parse", "--short=9", "HEAD") or None,
-                           build_flags=None, extra=extra)
+        return EngineBuild(engine=self.name, version=versions.get("vllm"), commit_sha=git(self.root, "rev-parse", "--short=9", "HEAD") or None,
+                           extra=extra)

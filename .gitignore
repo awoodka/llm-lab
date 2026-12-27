@@ -4,11 +4,9 @@ __pycache__/
 node_modules/
 lab/runs/
 lab/state/
-lab/datasets/
 lab/settings.yaml
 web/data/
 web/backups/
 *.kld
-*.gguf
 .env
 web/deploy/local.env

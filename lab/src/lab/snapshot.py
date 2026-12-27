@@ -28,9 +28,9 @@ def _ram_mb() -> int:
     return int(m.group(1)) // 1024 if m else 0
 
 
-def hardware_snapshot(gpu_index: int = 0) -> HardwareSnapshot:
+def hardware_snapshot() -> HardwareSnapshot:
     pynvml.nvmlInit()
-    h = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+    h = pynvml.nvmlDeviceGetHandleByIndex(0)
     cuda = pynvml.nvmlSystemGetCudaDriverVersion()
     return HardwareSnapshot(
         gpu_name=pynvml.nvmlDeviceGetName(h),

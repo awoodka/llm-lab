@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-SCHEMA_VERSION = 2  # the site still accepts v1 speed bundles; evals runs must be v2
+SCHEMA_VERSION = 3  # the site still accepts v1 speed bundles and v2 evals
 
 
 def canonical_hash(obj: Any) -> str:
@@ -31,13 +31,12 @@ class ModelInfo(BaseModel):
     slug: str
     name: str
     base: str
-    engine: Literal["llama.cpp", "exllamav3", "vllm"]
+    engine: Literal["vllm", "llama.cpp"]
     format: str
     quant: str
     bpw: float | None = None
     file_size_bytes: int | None = None
     source_repo: str | None = None
-    source_file: str | None = None
     source_revision: str | None = None
     notes: str | None = None
 
@@ -76,7 +75,7 @@ class EngineBuild(BaseModel):
 
 class Metric(BaseModel):
     key: str  # pp_tps tg_tps ttft_ms vram_peak_mb ram_peak_mb gpu_w_avg tokens_per_joule ...
-    method: str  # llama-bench | http | telemetry | llama-perplexity
+    method: str  # http | telemetry | a benchmark key
     n_prompt: int = 0
     n_gen: int = 0
     depth: int = 0
@@ -117,9 +116,32 @@ class EvalResult(BaseModel):
     attempts_per_task: int | None = None
 
 
+class TaskAttempt(BaseModel):
+    """One graded try at one Terminal-Bench task. All of it is public, so it holds counts and names and never any text."""
+
+    task: str
+    category: str
+    difficulty: str
+    round: int
+    passed: bool
+    timed_out: bool
+    error: str | None = None  # an exception's class name, when something other than time ended the try
+    work_s: float
+    grade_s: float
+    turns: int | None = None
+    summaries: int | None = None
+    gpu_j: float | None = None
+    prompt_tokens: int
+    cached_tokens: int | None = None
+    completion_tokens: int
+    reasoning_tokens: int | None = None
+    request_s: float
+    cap_hits: int = 0
+
+
 class RunRecord(BaseModel):
     id: str
-    kind: Literal["speed", "quality", "evals"]
+    kind: Literal["speed", "evals"]
     tier: str | None = None
     status: Literal["running", "ok", "failed"] = "running"
     started_at: str
@@ -145,9 +167,12 @@ class RunBundle(BaseModel):
     metrics: list[Metric] = Field(default_factory=list)
     quality_ref: QualityRef | None = None
     eval_results: list[EvalResult] = Field(default_factory=list)
+    attempts: list[TaskAttempt] = Field(default_factory=list)  # v3: Terminal-Bench runs only
 
     def content_sha(self) -> str:
         """Hash of the publishable content (excludes local-only publish bookkeeping)."""
         data = self.model_dump(mode="json")
         data["run"].pop("published_at", None)
+        if not data["attempts"]:
+            del data["attempts"]  # or every run published before v3 would look changed
         return canonical_hash(data)

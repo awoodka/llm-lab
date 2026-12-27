@@ -1,0 +1,16 @@
+# Started by lab-tbench.service when it gives up on restarting. Runs the original checkout, since the queue's own copy
+# may be what broke.
+[Unit]
+Description=lab: put chat back after the Terminal-Bench queue failed
+Wants=user@1000.service
+After=user@1000.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=alex
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStart=/home/alex/llm-lab/lab/.venv/bin/lab mode hosting
+# It refuses while the GPU lock is held, so it is tried until it works.
+Restart=on-failure
+RestartSec=15

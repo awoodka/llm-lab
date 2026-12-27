@@ -68,32 +68,33 @@ def _client() -> tuple[httpx.Client, str]:
     return httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=60), url
 
 
-def publish(rd: RunDir, dry_run: bool = False, replace: bool = False) -> dict:
+#: What a Terminal-Bench run's `raw` may show. The rest of it stays on this machine.
+PUBLIC_RAW = ("plan", "rounds", "cap", "versions", "suite", "effort_marker", "sampling", "throttled_share")
+
+
+def payload(rd: RunDir) -> dict:
+    """What `publish` sends for this run, checked. Raises for a run that must not be public."""
     bundle = rd.load()
     if bundle.run.status != "ok":
         raise PublishError(f"run {rd.path.name} has status {bundle.run.status!r}; only ok runs can be published")
-    if bundle.run.raw.get("limited"):
-        raise PublishError(
-            f"run {rd.path.name} ran a --limit subset; it is a smoke test, not the pinned benchmark, so it stays local"
-        )
-    if bundle.run.kind == "evals":
-        from lab.evals.registry import missing_from_tier
+    out = bundle.model_dump(mode="json")
+    out["bundle_sha"] = bundle.content_sha()
+    if bundle.attempts:
+        out["run"]["raw"] = {k: v for k, v in bundle.run.raw.items() if k in PUBLIC_RAW}
+    check_no_local_paths(out)
+    check_no_private_addresses(out)
+    check_no_secrets(out)
+    return out
 
-        if missing := missing_from_tier(bundle.run.tier, {r.task for r in bundle.eval_results}):
-            raise PublishError(
-                f"run {rd.path.name} has no {', '.join(missing)}; the site scores a tier as one run, so resume it "
-                f"with --benchmarks {','.join(missing)} first"
-            )
-    payload = bundle.model_dump(mode="json")
-    payload["bundle_sha"] = bundle.content_sha()
-    check_no_local_paths(payload)
-    check_no_private_addresses(payload)
-    check_no_secrets(payload)
+
+def publish(rd: RunDir, dry_run: bool = False, replace: bool = False) -> dict:
+    body = payload(rd)
+    bundle = rd.load()
     if dry_run:
-        return {"dry_run": True, "run_id": bundle.run.id, "metrics": len(bundle.metrics), "bytes": len(str(payload))}
+        return {"dry_run": True, "run_id": bundle.run.id, "metrics": len(bundle.metrics), "bytes": len(str(body))}
     client, url = _client()
     with client:
-        r = client.post(f"{url}/api/ingest", params={"replace": "1"} if replace else None, json=payload)
+        r = client.post(f"{url}/api/ingest", params={"replace": "1"} if replace else None, json=body)
     if r.status_code >= 400:
         raise PublishError(f"ingest failed ({r.status_code}): {r.text}")
     bundle.run.published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -112,10 +113,11 @@ def unpublish(rd: RunDir) -> None:
     rd.save(bundle)
 
 
-def put_hosted(config_hash: str | None) -> None:
+def put_hosted(ref: str) -> None:
+    """Tell the site which model the chat runs on."""
     client, url = _client()
     with client:
-        r = client.put(f"{url}/api/hosted", json={"config_hash": config_hash})
+        r = client.put(f"{url}/api/hosted", json={"ref": ref})
     if r.status_code >= 400:
         raise PublishError(f"hosted update failed ({r.status_code}): {r.text}")
 
@@ -123,7 +125,7 @@ def put_hosted(config_hash: str | None) -> None:
 PAUSE_TIMEOUT = httpx.Timeout(1.0)
 
 
-def put_pause(paused: bool, reason: str | None = None, ref: str | None = None) -> bool:
+def put_pause(paused: bool, reason: str | None = None, ref: str | None = None, note: str | None = None) -> bool:
     """Tell the site why the hosted chat model is down, or that the pause is over.
 
     GPU jobs call this, so it never raises and gives up after about a second. A lost report is harmless:
@@ -136,7 +138,7 @@ def put_pause(paused: bool, reason: str | None = None, ref: str | None = None) -
     try:
         r = httpx.put(
             f"{url}/api/hosted/pause",
-            json={"paused": paused, "reason": reason, "ref": ref},
+            json={"paused": paused, "reason": reason, "ref": ref, "note": note},
             headers={"Authorization": f"Bearer {token}"},
             timeout=PAUSE_TIMEOUT,
         )

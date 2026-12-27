@@ -1,56 +1,32 @@
 import type { Child } from 'hono/jsx';
 import { raw } from 'hono/html';
+import { DASH } from '../format.ts';
+import type { Hardware, Run } from '../queries.ts';
 import { siteConfig } from '../site.ts';
 
 /** Compact chart description; public/charts.js turns it into a Chart.js config using CSS color tokens. */
 export type ChartSpec = {
-  type: 'bar-h' | 'line' | 'scatter';
+  type: 'bar-h' | 'line';
   unit: string;
   xLabel?: string;
+  /** Unit of a line chart's x value in its tooltip. Seconds when left out. */
+  xUnit?: string;
   yLabel?: string;
   categories?: string[];
-  links?: (string | null)[];
+  links?: string[];
   series: {
     label: string;
-    slot: number | 'muted';
-    data: (number | null)[] | { x: number; y: number; label?: string }[];
+    /** 1 is the accent color, 2 a paler one. */
+    slot: number;
+    data: (number | null)[] | { x: number; y: number }[];
     stddev?: (number | null)[];
-    dim?: boolean;
   }[];
-};
-
-/**
- * Capability scoreboard description; public/scoreboard.js draws the SVG from it.
- * The server-rendered capability table carries the same numbers for readers without JavaScript.
- */
-export type ScoreboardSpec = {
-  categories: { key: string; name: string; weight: number }[];
-  benchmarks: { key: string; name: string; category: string; tier: string; size: string; shape: 'circle' | 'diamond' }[];
-  groups: { title: string; rows: ScoreboardRow[] }[];
-  /** What the speed bars mean, e.g. "Generation at 16k · t/s". */
-  speedLabel: string;
-};
-
-export type ScoreboardRow = {
-  name: string;
-  config: string;
-  rankLabel: string;
-  scores: Record<string, { value: number; stderr: number }>;
-  score: { value: number; stderr: number; categories: { key: string; name: string; weight: number; mean: number }[] } | null;
-  quick: { value: number; stderr: number; categories: { key: string; name: string; weight: number; mean: number }[] };
-  tieNote?: string;
-  speed?: number | null;
-  promptSpeed?: number | null;
-  allowance?: number | null;
-  allowanceText?: string;
-  issuesPerNight?: number | null;
-  vramGb?: number | null;
 };
 
 export type Tab = 'home' | 'benchmarks';
 
 const DEFAULT_DESCRIPTION =
-  'Open-weight language models ranked on a single RTX 3090 for coding, tool use and reasoning, with the speed behind the ranking: generation and prompt speed as context grows, VRAM and tokens per joule.';
+  'Open-weight language models on a single RTX 3090: how many tasks each one solves, and the time, energy and VRAM it takes.';
 
 /** Page shell: header nav, Open Graph tags, and the chart scripts only on pages that draw charts. */
 export const Layout = (props: {
@@ -62,7 +38,6 @@ export const Layout = (props: {
   description?: string;
   footer?: Child;
   charts?: boolean;
-  scoreboard?: boolean;
 }) => {
   const { publicOrigin, chatUrl } = siteConfig();
   const title = props.title.includes('Local Inference') ? props.title : `${props.title} · Local Inference`;
@@ -82,14 +57,16 @@ export const Layout = (props: {
           <meta property="og:description" content={description} />
           {publicOrigin && <meta property="og:url" content={`${publicOrigin}${props.path}`} />}
           <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+          <link rel="preload" href="/static/young-serif-latin.woff2" as="font" type="font/woff2" crossorigin="" />
+          <link rel="preload" href="/static/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin="" />
           <link rel="stylesheet" href="/static/style.css" />
         </head>
         <body>
           <header class="site">
             <a href="/" class="brand">Local Inference</a>
-            <nav class="site-tabs" aria-label="Sections">
+            <nav aria-label="Sections">
               <a href="/benchmarks" aria-current={props.tab === 'benchmarks' ? 'page' : undefined}>Benchmarks</a>
-              {chatUrl && <a href={chatUrl}>Chat ↗</a>}
+              {chatUrl && <a href={chatUrl}>Chat</a>}
             </nav>
           </header>
           <main>{props.children}</main>
@@ -100,20 +77,19 @@ export const Layout = (props: {
               <script src="/static/charts.js" defer></script>
             </>
           )}
-          {props.scoreboard && <script src="/static/scoreboard.js" defer></script>}
         </body>
       </html>
     </>
   );
 };
 
-export const Chart = (props: { id: string; title: string; subtitle?: string; spec: ChartSpec; height?: number }) => (
+export const Chart = (props: { id: string; title: string; subtitle?: string; spec: ChartSpec; height: number }) => (
   <figure class="chart">
     <figcaption>
       <h3>{props.title}</h3>
       {props.subtitle && <p class="muted">{props.subtitle}</p>}
     </figcaption>
-    <div class="chart-box" style={`height:${props.height ?? 280}px`}>
+    <div class="chart-box" style={`height:${props.height}px`}>
       <canvas data-chart={props.id} role="img" aria-label={props.title}></canvas>
     </div>
     <script
@@ -124,69 +100,27 @@ export const Chart = (props: { id: string; title: string; subtitle?: string; spe
   </figure>
 );
 
-const MARK = {
-  circle: <circle r="5" />,
-  diamond: <path d="M0 -6.5L6.5 0L0 6.5L-6.5 0Z" />,
+/** One reading over a run. A chat benchmark takes minutes and a coding run hours, so the two count time differently. */
+export const telemetryChart = (run: Run, field: string, label: string, unit: string): ChartSpec => {
+  const hours = run.kind === 'evals';
+  return {
+    type: 'line', unit, xLabel: hours ? 'hours into the run' : 'seconds into run', xUnit: hours ? 'h' : undefined, yLabel: label,
+    series: [{ label, slot: 1, data: run.telemetry.map((s) => ({ x: hours ? s.t / 3600 : s.t, y: field === 'vram_mb' ? s[field] / 1024 : s[field] })) }],
+  };
 };
-
-/** The scoreboard figure: legend, the SVG the script draws, and the spec it reads. */
-export const Scoreboard = (props: { id: string; title: string; subtitle?: string; spec: ScoreboardSpec }) => (
-  <figure class="chart">
-    <figcaption>
-      <h3>{props.title}</h3>
-      {props.subtitle && <p class="muted">{props.subtitle}</p>}
-    </figcaption>
-    <div class="legend">
-      {props.spec.categories.map((cat) => (
-        <span class="lg">
-          <span class="lg-cat">{cat.name}</span>
-          {props.spec.benchmarks
-            .filter((b) => b.category === cat.key)
-            .map((b) => (
-              <>
-                <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" class={`c-${cat.key}`}>
-                  {MARK[b.shape]}
-                </svg>
-                <span>{b.name}</span>
-              </>
-            ))}
-        </span>
-      ))}
-      <span class="lg">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="2" y="0" width="12" height="16" rx="2" class="ci" />
-          <rect x="6.5" y="0" width="3" height="16" rx="1.5" class="tick" />
-        </svg>
-        <span>Score ± 1 standard error</span>
-      </span>
-      <span class="lg">
-        <svg width="20" height="12" viewBox="0 0 20 12" aria-hidden="true">
-          <path d="M0 0H16Q20 0 20 4V8Q20 12 16 12H0Z" class="bar" />
-        </svg>
-        <span>{props.spec.speedLabel}</span>
-      </span>
-    </div>
-    <div class="board" data-scoreboard={props.id}></div>
-    <script
-      type="application/json"
-      id={props.id}
-      dangerouslySetInnerHTML={{ __html: JSON.stringify(props.spec).replace(/</g, '\\u003c') }}
-    />
-  </figure>
-);
 
 export const Tile = (props: { label: string; value: string; unit?: string; note?: Child }) => (
   <div class="tile">
     <div class="tile-label">{props.label}</div>
     <div class="tile-value">
       {props.value}
-      {props.unit && props.value !== '—' && <span class="tile-unit"> {props.unit}</span>}
+      {props.unit && props.value !== DASH && <span class="tile-unit"> {props.unit}</span>}
     </div>
     {props.note && <div class="tile-note">{props.note}</div>}
   </div>
 );
 
-export const HardwareFooter = (props: { hardware: Record<string, any>[]; builds: Record<string, any>[] }) => (
+export const HardwareFooter = (props: Hardware) => (
   <>
     {props.hardware.map((h) => (
       <p>

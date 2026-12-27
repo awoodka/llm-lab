@@ -1,5 +1,9 @@
 PRAGMA foreign_keys = ON;
 
+-- A table that exists already is left as it is, so these stay as the live database has them. Nothing uses quality_refs
+-- and runs.quality_ref_id, models.source_file, hosted.chat_url and hosted.config_hash, or eval_results' filter, limit_n, lm_eval_version and
+-- gen_kwargs_json any more.
+
 CREATE TABLE IF NOT EXISTS base_models (
   id INTEGER PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,
@@ -117,7 +121,7 @@ CREATE TABLE IF NOT EXISTS eval_results (
   limit_n INTEGER,
   lm_eval_version TEXT,
   gen_kwargs_json TEXT NOT NULL DEFAULT '{}',
-  -- schema v2: which harness produced this, and over which pinned subset
+  -- which harness produced this, and over which pinned subset
   harness TEXT,
   harness_version TEXT,
   subset_id TEXT,
@@ -126,28 +130,45 @@ CREATE TABLE IF NOT EXISTS eval_results (
   PRIMARY KEY (run_id, task, metric, filter)
 );
 
+-- One graded try at one task of a benchmark. The benchmarks page is worked out from these.
+CREATE TABLE IF NOT EXISTS attempts (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  task TEXT NOT NULL,
+  round INTEGER NOT NULL,
+  category TEXT NOT NULL,
+  difficulty TEXT NOT NULL,
+  passed INTEGER NOT NULL,
+  timed_out INTEGER NOT NULL,
+  error TEXT,
+  work_s REAL NOT NULL,
+  grade_s REAL NOT NULL,
+  turns INTEGER,
+  summaries INTEGER,
+  gpu_j REAL,
+  prompt_tokens INTEGER NOT NULL,
+  cached_tokens INTEGER,
+  completion_tokens INTEGER NOT NULL,
+  reasoning_tokens INTEGER,
+  request_s REAL NOT NULL,
+  cap_hits INTEGER NOT NULL,
+  PRIMARY KEY (run_id, task, round)
+);
+
 CREATE TABLE IF NOT EXISTS hosted (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   config_hash TEXT,
+  ref TEXT,
   since TEXT,
-  chat_url TEXT -- unused: the chat link is site configuration (CHAT_URL)
+  chat_url TEXT
 );
 
--- Why the hosted model is down: `lab` reports when a benchmark or `lab serve` pauses it, and when that ends.
+-- Why the hosted model is down: `lab` reports when a benchmark or `lab serve` pauses it, and when that ends,
+-- and when `lab mode lab` turns chat off (reason 'lab', the operator's reason in note).
 CREATE TABLE IF NOT EXISTS hosted_pause (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   paused INTEGER NOT NULL,
   reason TEXT,
   ref TEXT,
+  note TEXT,
   since TEXT NOT NULL
 );
-
--- Latest non-throttled run per config and kind; pages build headline numbers from this.
-CREATE VIEW IF NOT EXISTS latest_runs AS
-SELECT r.*
-FROM runs r
-WHERE r.throttled = 0
-  AND r.started_at = (
-    SELECT MAX(r2.started_at) FROM runs r2
-    WHERE r2.config_id = r.config_id AND r2.kind = r.kind AND r2.throttled = 0
-  );

@@ -1,0 +1,5 @@
+services:
+  main:
+    memswap_limit: 2g
+    pids_limit: 2048
+    pull_policy: never

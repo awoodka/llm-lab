@@ -1,10 +1,12 @@
 import json
 import os
-import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
+from enum import Enum
 from pathlib import Path
 
 import httpx
@@ -12,7 +14,7 @@ import typer
 import yaml
 
 from lab import catalog, paths, store
-from lab.catalog import BaseSpec, ConfigSpec, ModelSpec, Source
+from lab.catalog import ConfigSpec, ModelSpec, ScriptParams, VllmParams
 from lab.engines.base import get_engine
 from lab.gpu import hosted
 from lab.gpu.lock import gpu_lock, is_locked, read_holder
@@ -24,15 +26,16 @@ config_app = typer.Typer(no_args_is_help=True, help="Manage settings configs for
 runs_app = typer.Typer(no_args_is_help=True, help="Inspect local runs")
 hosted_app = typer.Typer(no_args_is_help=True, help="Control the always-on hosted model")
 gpu_app = typer.Typer(no_args_is_help=True, help="Run commands with the GPU to themselves")
+tbench_app = typer.Typer(no_args_is_help=True, help="Run Terminal-Bench on several models, unattended")
 app.add_typer(model_app, name="model")
 app.add_typer(config_app, name="config")
 app.add_typer(runs_app, name="runs")
 app.add_typer(hosted_app, name="hosted")
 app.add_typer(gpu_app, name="gpu")
+app.add_typer(tbench_app, name="tbench")
 
 HOSTED_PORT = 8080
 SERVE_PORT = 8081
-QUANT_RE = re.compile(r"(IQ\d_[A-Z]+(?:_[A-Z])?|Q\d_K_[SML]|Q\d_K|Q\d_\d|MXFP4|BF16|F16|F32)", re.I)
 
 
 def _cli_args() -> str:
@@ -52,12 +55,74 @@ def _check_power() -> None:
         _fail(str(e))
 
 
+def _as_ctrl_c(signum: int, frame: object) -> None:
+    signal.signal(signum, signal.SIG_IGN)  # a closing terminal can send SIGHUP twice, and once is enough
+    raise KeyboardInterrupt
+
+
 @app.callback()
-def _startup() -> None:
+def _startup(ctx: typer.Context) -> None:
+    # Without it `systemctl --user` reaches nothing, and chat could be neither stopped nor started.
+    os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    if ctx.invoked_subcommand == "tbench":  # has its own signals, and must not try the GPU lock it is about to take
+        return
+    # A model server runs in its own process group, so it outlives a lab that dies without stopping it, and chat could
+    # not start again beside it.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) is signal.SIG_DFL:  # under `nohup` a closed terminal is ignored on purpose
+            signal.signal(sig, _as_ctrl_c)
     hosted.recover_paused_hosted()
 
 
+def _refuse_in_lab_mode() -> None:
+    if mode := hosted.lab_mode():
+        _fail(f"chat is off in lab mode ({mode['reason']}, since {mode['since']}); run `lab mode hosting` to bring it back")
+
+
+# -- mode --------------------------------------------------------------------
+
+
+class Mode(str, Enum):
+    hosting = "hosting"
+    lab = "lab"
+
+
+MODE_REASON_MAX = 80  # the site's limit too (web/src/contract.ts)
+
+
+@app.command("mode")
+def mode_cmd(
+    to: Mode | None = typer.Argument(None, help="Switch to this mode; omit to show the current one"),
+    reason: str | None = typer.Option(None, help="Lab mode: why chat is off, shown on the site (e.g. training)"),
+) -> None:
+    """Hosting serves chat. Lab keeps chat off, through jobs, crashes and reboots, until `lab mode hosting`."""
+    if to is Mode.lab:
+        reason = " ".join((reason or "").split())
+        if not reason or len(reason) > MODE_REASON_MAX:
+            _fail(f"lab mode needs --reason, 1 to {MODE_REASON_MAX} characters; the site shows it as \"Chat is off: <reason>\"")
+        mode = hosted.enter_lab_mode(reason)
+        typer.echo(f"lab mode: {mode['reason']} (since {mode['since']}); chat is off until `lab mode hosting`")
+    elif to is Mode.hosting:
+        try:
+            typer.echo(hosted.enter_hosting_mode())
+        except RuntimeError as e:
+            _fail(str(e))
+    elif mode := hosted.lab_mode():
+        typer.echo(f"lab: {mode['reason']} (since {mode['since']}); chat {'is running anyway' if hosted.hosted_active() else 'is off'}")
+    else:
+        typer.echo(f"hosting: chat {'is running' if hosted.hosted_active() else 'is not running'}")
+
+
 # -- gpu ---------------------------------------------------------------------
+def _run_on_gpu(argv: list[str], purpose: str, wait: bool) -> int:
+    """Run a command with the GPU to itself. Nothing of its process group is left when chat comes back."""
+    from lab.engines.process import ServerProcess
+
+    with suppress(KeyboardInterrupt), hosted.exclusive_gpu(purpose, wait=wait, cool=False), ServerProcess(argv) as process:
+        return process.wait()
+    return 130
+
+
 @gpu_app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def gpu_run(
     ctx: typer.Context,
@@ -68,32 +133,16 @@ def gpu_run(
 
     Usage: lab gpu run --label x/y -- COMMAND ARGS... Ctrl-C or SIGTERM stops the command's whole group.
     """
-    import signal
-
-    from lab.engines.process import ServerProcess
-
     if not ctx.args:
         _fail("usage: lab gpu run [--label x/y] -- <command> [args...]")
     _check_power()
-
-    def _interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, _interrupt)
-    rc = 130
-    with hosted.exclusive_gpu(f"serve {label}", wait=wait, cool=False):
-        server = ServerProcess(list(ctx.args))
-        try:
-            rc = server.wait()
-        except KeyboardInterrupt:
-            server.stop()
-    raise typer.Exit(rc)
+    raise typer.Exit(_run_on_gpu(ctx.args, f"serve {label}", wait))
 
 
 # -- doctor ------------------------------------------------------------------
 @app.command()
 def doctor() -> None:
-    """Check GPU, lock, hosted model, llama.cpp build and disk."""
+    """Check GPU, lock, hosted model, each model's checkout and weights, and disk."""
     import shutil
 
     from lab.snapshot import hardware_snapshot
@@ -115,14 +164,23 @@ def doctor() -> None:
     line(not is_locked(), "gpu lock", f"held by {read_holder()}" if is_locked() else "free")
     state = hosted.hosted_state()
     line(True, "hosted", f"{'active' if hosted.hosted_active() else 'inactive'}; promoted={state['ref'] if state else None}")
-    try:
-        b = get_engine("llama.cpp").build_info()
-        line(not b.extra.get("dirty"), "llama.cpp", f"{b.commit_sha} build {b.version} {'(DIRTY tree)' if b.extra.get('dirty') else ''}")
-    except Exception as e:  # noqa: BLE001
-        line(False, "llama.cpp", str(e))
-    vllm_models = [m for m in catalog.list_models() if m.engine == "vllm"]
-    if vllm_models:
-        _doctor_vllm(line, vllm_models)
+    models = catalog.list_models()
+    refs = [(m, c) for m in models for c in catalog.list_configs(m.slug)]
+    _doctor_vllm(line, [(m, c) for m, c in refs if not isinstance(c.params, ScriptParams)])
+    for m, c in refs:
+        if isinstance(c.params, ScriptParams):
+            _doctor_script(line, m, c)
+    for m in models:
+        weights = catalog.resolve_model_path(m)
+        line(weights.is_dir(), "weights", f"{m.slug}: {weights}")
+    # The first boot of a config JIT-compiles flashinfer kernels, so a toolkit the compiler can't use only
+    # shows up as a failed promote 20 minutes later.
+    header = paths.CUDA_HOME / "include/cuda_runtime.h"
+    line(header.is_file() and (paths.CUDA_HOME / "bin/nvcc").is_file(), "cuda toolkit",
+         f"{paths.CUDA_HOME}{'' if header.is_file() else ' — no include/cuda_runtime.h, flashinfer JIT would fail'}")
+    memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
+    events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
+    line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
     models_on_nvme = paths.MODELS == Path("/mnt/models")
     paths.MODELS.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(paths.MODELS).free / 2**30
@@ -139,79 +197,42 @@ def doctor() -> None:
     raise typer.Exit(0 if ok else 1)
 
 
-def _doctor_vllm(line, models: list[ModelSpec]) -> None:
-    from lab.catalog import VllmParams
+def _doctor_vllm(line, configs: list[tuple[ModelSpec, ConfigSpec]]) -> None:
     from lab.engines.vllm import Vllm, checkout_for
 
-    configs = [(m, c) for m in models for c in catalog.list_configs(m.slug) if isinstance(c.params, VllmParams)]
-    pins = sorted({c.params.launcher_commit for _, c in configs})
     # Each pinned commit runs from its own checkout (checkout_for): the hosted stack's, and any per-commit one.
-    for pin in pins or [""]:
-        eng = Vllm(root=checkout_for(pin) if pin else None)
+    for pin in sorted({c.params.launcher_commit for _, c in configs}):
+        eng = Vllm(root=checkout_for(pin))
         try:
             b = eng.build_info()
         except Exception as e:  # noqa: BLE001
             line(False, "vllm", f"{eng.root}: {e}")
             continue
         x = b.extra
-        head = x.get("launcher_commit") or ""
-        pinned = bool(pin) and head == pin
+        head = x["launcher_commit"] or ""
+        pinned = head == pin
         line(bool(b.version) and pinned and not x["dirty"] and not x["patches_missing"], "vllm",
-             f"{eng.root.name}: {b.version} at {head[:9]} ({'pinned' if pinned else 'NOT the pinned ' + (pin[:9] or 'commit')}) "
+             f"{eng.root.name}: {b.version} at {head[:9]} ({'pinned' if pinned else 'NOT the pinned ' + pin[:9]}) "
              f"from {x['launcher_repo']}, {x['patches_applied']} patches"
              f"{', missing ' + ', '.join(x['patches_missing']) if x['patches_missing'] else ''}"
              f"{', DIRTY tree' if x['dirty'] else ''}; torch {x.get('torch')}")
         for m, c in configs:
-            if c.params.launcher_commit == pin and c.params.draft:
+            if c.params.launcher_commit == pin and isinstance(c.params, VllmParams) and c.params.draft:
                 line((eng.root / c.params.draft).is_dir(), "vllm draft", f"{m.slug}/{c.slug}: {eng.root.name}/{c.params.draft}")
         line(not (eng.root / "api_key.txt").exists(), "vllm api key", f"{eng.root.name}: none (the lab never sends one)")
-    for m in models:
-        weights = catalog.resolve_model_path(m)
-        line(weights.is_dir(), "vllm weights", f"{m.slug}: {weights}")
-    # The first boot of a config JIT-compiles flashinfer kernels, so a toolkit the compiler can't use only
-    # shows up as a failed promote 20 minutes later.
-    header = paths.CUDA_HOME / "include/cuda_runtime.h"
-    line(header.is_file() and (paths.CUDA_HOME / "bin/nvcc").is_file(), "cuda toolkit",
-         f"{paths.CUDA_HOME}{'' if header.is_file() else ' — no include/cuda_runtime.h, flashinfer JIT would fail'}")
-    memlock = subprocess.run(["systemctl", "--user", "show", hosted.UNIT, "-p", "LimitMEMLOCK", "--value"], capture_output=True, text=True).stdout.strip()
-    events = dict(ln.split() for ln in Path("/sys/fs/cgroup/memory.events").read_text().splitlines())
-    line(True, "memory", f"user-unit memlock {memlock or '?'} B; oom_kill events in this container: {events.get('oom_kill', '?')}")
+
+
+def _doctor_script(line, model: ModelSpec, cfg: ConfigSpec) -> None:
+    engine = get_engine(model.engine, cfg)
+    try:
+        engine.check_checkout()
+        b = engine.build_info()
+        line(bool(b.version), model.engine, f"{model.slug}/{cfg.slug}: {cfg.params.checkout}, {model.engine} {b.version}")
+    except Exception as e:  # noqa: BLE001
+        line(False, model.engine, f"{model.slug}/{cfg.slug}: {e}")
 
 
 # -- models ------------------------------------------------------------------
-@model_app.command("add")
-def model_add(
-    repo: str = typer.Argument(..., help="HF repo, e.g. ggml-org/gemma-3-4b-it-GGUF"),
-    file: str = typer.Argument(..., help="GGUF file within the repo"),
-    base: str = typer.Option(..., help="Base model slug, e.g. gemma-3-4b-it"),
-    quant: str | None = typer.Option(None, help="Quant label (guessed from file name)"),
-    slug: str | None = typer.Option(None, help="Model slug (default: <base>-<quant>-gguf)"),
-    name: str | None = typer.Option(None),
-    revision: str | None = typer.Option(None),
-) -> None:
-    """Download a GGUF from the HF Hub and register it."""
-    from huggingface_hub import hf_hub_download
-
-    quant = quant or ((m := QUANT_RE.search(file)) and m.group(1).upper())
-    if not quant:
-        _fail("could not guess the quant from the file name; pass --quant")
-    slug = slug or catalog.slugify(f"{base}-{quant}-gguf")
-    path = Path(hf_hub_download(repo_id=repo, filename=file, revision=revision))
-    resolved_rev = path.parent.name if path.parent.parent.name == "snapshots" else revision
-    if not catalog.base_path(base).is_file():
-        catalog.save_base(BaseSpec(slug=base, name=base, hf_repo=None))
-        typer.echo(f"created base stub {catalog.base_path(base)} — fill in family/params_b/arch")
-    size_gb = path.stat().st_size / 1e9
-    spec = ModelSpec(
-        slug=slug,
-        name=name or f"{catalog.load_base(base).name} {quant}",
-        base=base,
-        quant=quant,
-        source=Source(repo=repo, file=file, revision=resolved_rev),
-    )
-    typer.echo(f"saved {catalog.save_model(spec)} ({size_gb:.2f} GB at {path})")
-
-
 @model_app.command("ls")
 def model_ls() -> None:
     for m in catalog.list_models():
@@ -222,7 +243,7 @@ def model_ls() -> None:
 # -- configs -----------------------------------------------------------------
 def _set_dotted(data: dict, key: str, value: str) -> None:
     parts = key.split(".")
-    if parts[0] not in ("params", "bench", "eval_overrides", "name", "notes"):
+    if parts[0] not in ("params", "name", "notes"):
         parts = ["params", *parts]
     cur = data
     for p in parts[:-1]:
@@ -236,7 +257,7 @@ def config_new(
     slug: str,
     name: str | None = typer.Option(None),
     from_: str | None = typer.Option(None, "--from", help="Copy an existing config slug of this model"),
-    set_: list[str] = typer.Option([], "--set", help="key=value, e.g. ctx=32768, cache_type_k=q8_0, bench.depths=[0,8192]"),
+    set_: list[str] = typer.Option([], "--set", help="key=value, e.g. ctx=32768, max_seqs=4"),
 ) -> None:
     """Create a settings config. Keys without a prefix go to params."""
     catalog.load_model(model)
@@ -274,113 +295,122 @@ def serve(
     argv = get_engine(model.engine, cfg).server_argv(model, cfg, host=host, port=port)
     typer.echo(shlex.join(argv))
     _check_power()
-    from lab.engines.process import ServerProcess
-
-    with hosted.exclusive_gpu(f"serve {ref}", wait=wait, cool=False):
-        server = ServerProcess(argv)
-        try:
-            server.wait()
-        except KeyboardInterrupt:
-            server.stop()
+    _run_on_gpu(argv, f"serve {ref}", wait)
 
 
 @app.command()
 def bench(
     ref: str,
-    speed: bool = typer.Option(False, "--speed", help="llama-bench native speed (llama.cpp only; its default)"),
-    http: bool = typer.Option(False, "--http", help="Chat benchmark over the server's API, any engine (vLLM's default)"),
-    reps: int | None = typer.Option(None, help="Override bench.reps (llama-bench)"),
     wait: bool = typer.Option(False, help="Queue behind a held GPU lock instead of failing"),
     keep_paused: bool = typer.Option(False, help="Leave the hosted model stopped afterwards"),
 ) -> None:
-    """Benchmark a config and store a local run (publish separately)."""
-    if speed and http:
-        _fail("pick one of --speed and --http; each is its own run")
-    model, _ = catalog.load_config(ref)
-    if not speed and not http:
-        http = model.engine != "llama.cpp"
+    """Run the chat speed benchmark against a config and store a local run (publish separately)."""
+    from lab.bench.http_chat import run_http
+
+    catalog.load_config(ref)
     _check_power()
-    if http:
-        from lab.bench.http_chat import run_http
-
-        rd = run_http(ref, wait=wait, keep_paused=keep_paused, cli_args=_cli_args())
-    else:
-        from lab.bench.native_llamacpp import run_speed
-
-        rd = run_speed(ref, wait=wait, keep_paused=keep_paused, reps=reps, cli_args=_cli_args())
+    rd = run_http(ref, wait=wait, keep_paused=keep_paused, cli_args=_cli_args())
     _print_run(rd)
     typer.echo(f"\nrun saved: {rd.path}\npublish with: lab publish {rd.path.name}")
 
 
-# -- evals -------------------------------------------------------------------
-@app.command("eval")
-def eval_cmd(
-    ref: str,
-    tier: str = typer.Option("quick", help="quick (every config) or deep (configs worth a night each)"),
-    benchmarks: str | None = typer.Option(None, help="Comma-separated subset of the tier, e.g. aime_2025,gpqa_diamond"),
-    limit: int | None = typer.Option(None, help="First N tasks of each benchmark: a smoke test, never publishable"),
-    attempts: int | None = typer.Option(None, help="Override attempts per task (AIME uses 4)"),
-    parallel: int = typer.Option(1, help="Requests in flight, up to what the config already serves"),
-    resume: str | None = typer.Option(None, help="Continue a run: its id or directory name"),
-    stop_at: str | None = typer.Option(None, "--stop-at", help="End the sitting cleanly at HH:MM local time"),
-    wait: bool = typer.Option(False, help="Queue behind a held GPU lock instead of failing"),
-    keep_paused: bool = typer.Option(False, help="Leave the hosted model stopped afterwards"),
-    unpublished_speed: bool = typer.Option(False, help="Size allowances from a local speed run that isn't published yet"),
+# -- tbench ------------------------------------------------------------------
+QUEUE_BUSY = 75  # EX_TEMPFAIL; the unit takes it for a clean end, since the queue that holds the lock does the work
+
+
+@tbench_app.command("plan")
+def tbench_plan(
+    name: str,
+    refs: list[str],
+    rounds: int = typer.Option(2, min=1),
+    tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
 ) -> None:
-    """Run capability benchmarks against a config. Chat pauses while they run; publish separately."""
-    from lab.evals.registry import missing_from_tier
-    from lab.evals.runner import run_evals, summarise
+    """Write a plan, which never changes, and make it the one that `run` and the service work on."""
+    from lab.tbench import state
+    from lab.tbench.records import Plan, Suite
 
-    if tier not in ("quick", "deep"):
-        _fail(f"--tier is quick or deep, not {tier!r}")
-    _check_power()
-    # A tier runs for hours, usually over ssh. A dropped connection or a `systemctl stop` should end the
-    # sitting the way Ctrl-C does — checkpoint saved, resumable, chat handed back — not kill it outright.
-    import signal
-
-    def _interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _interrupt)
-    rd = run_evals(
-        ref,
-        tier=tier,
-        benchmark_keys=[b.strip() for b in benchmarks.split(",")] if benchmarks else None,
-        limit=limit,
-        attempts_override=attempts,
-        parallel=parallel,
-        resume=resume,
-        stop_at=stop_at,
-        wait=wait,
-        keep_paused=keep_paused,
-        published_speed_only=not unpublished_speed,
-        cli_args=_cli_args(),
-    )
-    typer.echo("\n" + summarise(rd))
-    bundle = rd.load()
-    typer.echo(f"\nrun saved: {rd.path}")
-    if bundle.run.status != "ok":
-        typer.echo(f"resume with: lab eval {ref} --tier {tier} --resume {rd.path.name}")
-    elif bundle.run.raw.get("limited"):
-        typer.echo("smoke test over a --limit subset: it stays local, since it is not the pinned benchmark")
-    elif missing := missing_from_tier(tier, {r.task for r in bundle.eval_results}):
-        typer.echo(f"the {tier} tier still needs {', '.join(missing)}; add it with: "
-                   f"lab eval {ref} --tier {tier} --resume {rd.path.name} --benchmarks {','.join(missing)}")
-    else:
-        typer.echo(f"publish with: lab publish {rd.path.name}")
+    for ref in refs:
+        catalog.load_config(ref)
+    suite = Suite.model_validate_json((paths.SUBSETS / "terminal-bench-2.1.json").read_text())
+    if tasks:
+        wanted = set(tasks.split(","))
+        if unknown := wanted - {t.id for t in suite.tasks}:
+            _fail(f"not in {suite.key}: {', '.join(sorted(unknown))}")
+        suite = suite.model_copy(update={"tasks": tuple(t for t in suite.tasks if t.id in wanted)})
+    if len(set(refs)) < len(refs):
+        _fail("a model is named twice")
+    try:
+        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=suite))
+    except state.StateError as e:
+        _fail(str(e))
+    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(suite.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
 
 
-@app.command("eval-pin")
-def eval_pin(benchmark: str, force: bool = typer.Option(False, help="Rewrite a pin that already exists")) -> None:
-    """Pin a benchmark's task list, so later runs are comparable with earlier ones."""
-    from lab.evals.drivers import get_driver
-    from lab.evals.drivers.base import subset_file, write_pin
+@tbench_app.command("run")
+def tbench_run(
+    reopen: bool = typer.Option(False, help="Go on with a queue that has ended, for example because it gave up"),
+) -> None:
+    """Work through the current plan until it is done, then bring chat back. Safe to stop, kill and start again at any point.
 
-    if subset_file(benchmark).is_file() and not force:
-        _fail(f"{subset_file(benchmark)} already exists; pass --force to rewrite it (results before and after stop being comparable)")
-    subset = get_driver(benchmark).subset()
-    typer.echo(f"wrote {write_pin(benchmark, subset)} — {len(subset.tasks)} tasks, {subset.id}")
+    The current plan is the last one `plan` wrote or was given again. The service runs the same one.
+    """
+    from lab.tbench import state
+    from lab.tbench.queue import run_queue
+
+    try:
+        code = run_queue(reopen=reopen)
+    except state.QueueRunning as e:
+        typer.secho(str(e), fg="red", err=True)
+        code = QUEUE_BUSY
+    except state.StateError as e:
+        _fail(str(e))
+    raise typer.Exit(code)
+
+
+def _read_queue(name: str | None):
+    from lab.tbench import state
+
+    try:
+        home = state.plan_dir(name)
+    except state.StateError as e:
+        _fail(str(e))
+    if home is None:
+        _fail("nothing is planned (`lab tbench plan`)")
+    return state.load_plan(home), state.read_events(home)
+
+
+@tbench_app.command("status")
+def tbench_status(name: str | None = typer.Argument(None)) -> None:
+    """Where the queue stands. Reads files only, so it is safe at any time."""
+    from lab.tbench import state
+    from lab.tbench.report import status_text
+
+    plan, events = _read_queue(name)
+    typer.echo(status_text(plan, events, state.running_pid(plan.name)))
+    if mode := hosted.lab_mode():
+        typer.echo(f"\nthe site says: Chat is off: {mode['reason']}")
+
+
+@tbench_app.command("report")
+def tbench_report(name: str | None = typer.Argument(None)) -> None:
+    """The ranking so far: tasks solved, timeouts and minutes per task."""
+    from lab.tbench.report import report_text
+
+    typer.echo(report_text(*_read_queue(name)))
+
+
+@tbench_app.command("finish")
+def tbench_finish(name: str | None = typer.Argument(None)) -> None:
+    """Complete the run records of a queue that has ended, so that `lab publish` can send them. Publishes nothing."""
+    from lab.tbench import state
+    from lab.tbench.finish import NotFinished, finish
+
+    plan, events = _read_queue(name)
+    try:
+        for rd in finish(plan, events, state.plan_dir(plan.name)):
+            typer.echo(f"{rd.path.name}: ready\npublish with: lab publish {rd.path.name}")
+    except NotFinished as e:
+        _fail(str(e))
 
 
 # -- runs --------------------------------------------------------------------
@@ -412,55 +442,6 @@ def runs_ls(unpublished: bool = typer.Option(False)) -> None:
 @runs_app.command("show")
 def runs_show(ref: str) -> None:
     _print_run(store.find_run(ref))
-
-
-@runs_app.command("thinking")
-def runs_thinking(
-    refs: list[str],
-    baseline: str | None = typer.Option(None, help="A run to pair the others with, task by task"),
-    fmt: str = typer.Option("table", "--format", help="table, markdown or csv"),
-    benchmarks: str | None = typer.Option(None, help="Comma-separated benchmark keys (default: all)"),
-    words: str = typer.Option("Wait,Hmm,Alternatively,Actually,Maybe", help="Marker words to count in reasoning"),
-) -> None:
-    """How eval runs spent their thinking, per benchmark: accuracy, reasoning tokens, length stops, marker rates.
-
-    With --baseline, paired deltas with bootstrap 95% intervals over tasks. Aggregates and task ids only,
-    never message text.
-    """
-    from lab.evals import efficiency
-
-    if fmt not in ("table", "markdown", "csv"):
-        _fail("--format is table, markdown or csv")
-    word_list = tuple(w for w in words.split(",") if w)
-    runs = {}
-    for ref in refs:
-        rd = store.find_run(ref)
-        runs[rd.path.name[:15]] = efficiency.load_rows(rd.path, word_list)
-    base = None
-    if baseline:
-        brd = store.find_run(baseline)
-        base = (brd.path.name[:15], efficiency.load_rows(brd.path, word_list))
-        runs.pop(base[0], None)
-    records = efficiency.thinking_report(runs, base, word_list, benchmarks.split(",") if benchmarks else None)
-    typer.echo(efficiency.render(records, word_list, fmt), nl=False)
-
-
-@runs_app.command("markers")
-def runs_markers(
-    ref: str,
-    benchmarks: str | None = typer.Option(None, help="Comma-separated benchmark keys (default: all but GPQA)"),
-    top: int = typer.Option(30, help="How many sentence-opening words to list"),
-) -> None:
-    """The words a run's reasoning opens its sentences with, per 1,000 words, finished and cut-off attempts apart.
-
-    THINK_PENALTY_WORDS are chosen from this. GPQA is refused: none of its text leaves the machine.
-    """
-    from lab.evals import efficiency
-
-    try:
-        typer.echo(efficiency.markers_report(store.find_run(ref).path, benchmarks.split(",") if benchmarks else None, top), nl=False)
-    except ValueError as e:
-        _fail(str(e))
 
 
 # -- publish -----------------------------------------------------------------
@@ -519,51 +500,55 @@ def _install_unit() -> None:
     subprocess.run(["systemctl", "--user", "enable", hosted.UNIT], check=True, capture_output=True)
 
 
-def _rollback_promote(ref: str, previous: dict[Path, str]) -> None:
-    """`ref` never became healthy: end the unit's restart loop and bring back the model hosted before it."""
+def _rollback_promote(ref: str, previous: dict[Path, str], timeout_s: float, why: str) -> None:
+    """End the unit's restart loop and bring back the model hosted before `ref`."""
     hosted.stop_hosted()
-    logs = f"journalctl --user -u {hosted.UNIT} -n 50"
-    prev = json.loads(previous.get(paths.HOSTED_JSON, "{}"))
-    prev_ref = prev.get("ref")
+    why += f" (see: journalctl --user -u {hosted.UNIT} -n 50)"
+    prev_ref = json.loads(previous.get(paths.HOSTED_JSON, "{}")).get("ref")
     if not prev_ref or prev_ref == ref:
-        _fail(f"{ref} failed to become healthy and there is no previous model to roll back to; the hosted model is stopped. See: {logs}")
+        _fail(f"{why}, and there is no previous model to roll back to; the hosted model is stopped")
     for p, text in previous.items():
         p.write_text(text)
     if paths.HOSTED_SH in previous:
         paths.HOSTED_SH.chmod(0o755)
     hosted.report_starting(prev_ref)
-    healthy = hosted.start_hosted(wait_health=True, timeout_s=get_engine(prev.get("engine", "llama.cpp")).boot_timeout_s)
-    _fail(f"{ref} failed to become healthy (see: {logs}); rolled back to {prev_ref}, "
-          f"which is {'healthy again' if healthy else 'NOT healthy either'}")
+    healthy = hosted.start_hosted(timeout_s=timeout_s)
+    _fail(f"{why}; rolled back to {prev_ref}, which is {'healthy again' if healthy else 'NOT healthy either'}")
 
 
 @app.command()
 def promote(ref: str) -> None:
     """Make a config the always-on hosted model. If it never becomes healthy, the previous one comes back."""
+    _refuse_in_lab_mode()
     model, cfg = catalog.load_config(ref)
     engine = get_engine(model.engine, cfg)
     argv = engine.server_argv(model, cfg, host="127.0.0.1", port=HOSTED_PORT)
     _check_power()
     previous = {p: p.read_text() for p in (paths.HOSTED_SH, paths.HOSTED_JSON) if p.is_file()}
     with gpu_lock(f"promote {ref}"):
-        if hosted.hosted_active():
-            hosted.stop_hosted()
+        hosted.stop_hosted()
         paths.HOSTED_SH.write_text(f"#!/bin/sh\nexec {shlex.join(argv)}\n")
         paths.HOSTED_SH.chmod(0o755)
         state = {"ref": ref, "engine": model.engine, "config_hash": catalog.config_hash(model, cfg), "port": HOSTED_PORT,
                  "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         paths.HOSTED_JSON.write_text(json.dumps(state, indent=2))
         _install_unit()
-        hosted.wait_gpu_idle()
+        try:
+            hosted.wait_gpu_idle()
+            busy = None
+        except hosted.GpuBusy as e:
+            busy = str(e)
+    if busy:  # after the lock, which the unit needs to start
+        _rollback_promote(ref, previous, engine.boot_timeout_s, busy)
     typer.echo(f"starting {ref} on 127.0.0.1:{HOSTED_PORT} (allowing {engine.boot_timeout_s / 60:.0f} min to boot)…")
     hosted.report_starting(ref)
-    if not hosted.start_hosted(wait_health=True, timeout_s=engine.boot_timeout_s):
-        _rollback_promote(ref, previous)
+    if not hosted.start_hosted(timeout_s=engine.boot_timeout_s):
+        _rollback_promote(ref, previous, engine.boot_timeout_s, f"{ref} failed to become healthy")
     typer.echo("healthy")
     try:
         from lab.publish import put_hosted, put_pause
 
-        put_hosted(state["config_hash"])
+        put_hosted(ref)
         put_pause(False)
     except Exception as e:  # noqa: BLE001
         typer.secho(f"note: site not updated ({e})", fg="yellow")
@@ -571,11 +556,13 @@ def promote(ref: str) -> None:
 
 @hosted_app.command("status")
 def hosted_status() -> None:
-    typer.echo(json.dumps({"active": hosted.hosted_active(), "state": hosted.hosted_state(), "lock": read_holder()}, indent=2))
+    typer.echo(json.dumps({"active": hosted.hosted_active(), "state": hosted.hosted_state(), "lock": read_holder(),
+                           "lab_mode": hosted.lab_mode()}, indent=2))
 
 
 @hosted_app.command("start")
 def hosted_start() -> None:
+    _refuse_in_lab_mode()
     if not hosted.start_hosted(wait_health=True):
         _fail("failed to start or not healthy")
 
@@ -589,6 +576,9 @@ def hosted_stop() -> None:
 def hosted_recover() -> None:
     """Restart the hosted model if the GPU job that paused it died without putting it back.
 
-    A timer runs this, so a crashed benchmark never leaves chat down until someone notices.
+    A timer runs this, so a crashed benchmark never leaves chat down until someone notices. In lab mode it leaves
+    chat off and repeats the lab-mode report, in case the site missed it.
     """
     typer.echo("restarted the hosted model" if hosted.recover_paused_hosted() else "nothing to recover")
+    if mode := hosted.lab_mode():
+        hosted.report_lab_mode(mode)

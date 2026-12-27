@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hostingView, modelProbe, PAUSE_FRESH_MS, PROBE_CACHE_MS, type PauseRow } from '../src/status.ts';
 
-const HOSTED = { since: '2026-09-15T01:00:00Z', config_slug: 'default', config_name: 'Default', model_slug: 'gemma-3-4b-it-q4_k_m-gguf', model_name: 'Gemma 3 4B IT Q4_K_M' };
+const HOSTED = { model_slug: 'gemma-3-4b-it-w4a16', model_name: 'Gemma 3 4B IT W4A16' };
 const NOW = Date.parse('2026-09-15T12:00:00.000Z');
 
 function pause(ageMs: number, overrides: Partial<NonNullable<PauseRow>> = {}): PauseRow {
   return {
-    paused: 1, reason: 'bench', ref: 'gemma-3-4b-it-q4_k_m-gguf/default', since: new Date(NOW - ageMs).toISOString(),
-    model_slug: 'gemma-3-4b-it-q4_k_m-gguf', model_name: 'Gemma 3 4B IT Q4_K_M', ...overrides,
+    paused: 1, reason: 'bench', ref: 'gemma-3-4b-it-w4a16/default', note: null, since: new Date(NOW - ageMs).toISOString(),
+    model_slug: 'gemma-3-4b-it-w4a16', model_name: 'Gemma 3 4B IT W4A16', ...overrides,
   };
 }
 
@@ -20,15 +20,22 @@ test('a probe that finds the model up or loading wins over any pause report', ()
 test('an offline model is explained by a fresh pause report, and only a fresh one', () => {
   const v = hostingView('offline', HOSTED, pause(60_000), NOW);
   assert.equal(v.state, 'paused');
-  assert.ok(v.state === 'paused' && v.reason === 'bench' && v.model.name === 'Gemma 3 4B IT Q4_K_M');
+  assert.ok(v.state === 'paused' && v.reason === 'bench' && v.model.name === 'Gemma 3 4B IT W4A16');
   assert.equal(hostingView('offline', HOSTED, pause(PAUSE_FRESH_MS + 1), NOW).state, 'offline');
   assert.equal(hostingView('offline', HOSTED, pause(1000, { paused: 0 }), NOW).state, 'offline');
   assert.equal(hostingView('offline', HOSTED, null, NOW).state, 'offline');
 });
 
 test('a paused model that was never published is named by its slug', () => {
-  const v = hostingView('offline', HOSTED, pause(1000, { reason: 'serve', ref: 'qwen3-30b-a3b-q4_k_m-gguf/32k', model_slug: null, model_name: null }), NOW);
-  assert.ok(v.state === 'paused' && v.reason === 'serve' && v.model.name === 'qwen3-30b-a3b-q4_k_m-gguf' && v.model.slug === null);
+  const v = hostingView('offline', HOSTED, pause(1000, { reason: 'serve', ref: 'qwen3-30b-a3b-w4a16/32k', model_slug: null, model_name: null }), NOW);
+  assert.ok(v.state === 'paused' && v.reason === 'serve' && v.model.name === 'qwen3-30b-a3b-w4a16' && v.model.slug === null);
+});
+
+test('lab mode explains an offline model for as long as it lasts, and a model that answers still wins', () => {
+  const lab = pause(30 * 24 * 60 * 60 * 1000, { reason: 'lab', ref: null, note: 'training', model_slug: null, model_name: null });
+  assert.deepEqual(hostingView('offline', HOSTED, lab, NOW), { state: 'lab', hosted: HOSTED, note: 'training' });
+  assert.equal(hostingView('up', HOSTED, lab, NOW).state, 'online');
+  assert.equal(hostingView('offline', HOSTED, { ...lab!, paused: 0 }, NOW).state, 'offline');
 });
 
 function fakeFetch(answer: number | 'error', counter: { calls: number }) {

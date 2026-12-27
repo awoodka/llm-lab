@@ -1,4 +1,6 @@
-export const DASH = '—';
+import { BENCHMARKS } from './benchmarks.ts';
+
+export const DASH = '–';
 
 export function num(v: number | null | undefined, digits?: number): string {
   if (v == null || Number.isNaN(v)) return DASH;
@@ -19,13 +21,7 @@ export function date(iso: string | null | undefined): string {
   return iso ? iso.slice(0, 16).replace('T', ' ') : DASH;
 }
 
-export function testLabel(m: { key: string; n_prompt: number; n_gen: number }): string {
-  if (m.key === 'pp_tps') return `pp${m.n_prompt}`;
-  if (m.key === 'tg_tps') return `tg${m.n_gen}`;
-  return m.n_prompt ? `pp${m.n_prompt}` : m.n_gen ? `tg${m.n_gen}` : '';
-}
-
-const ENGINES: Record<string, string> = { 'llama.cpp': 'llama.cpp', exllamav3: 'ExLlamaV3', vllm: 'vLLM' };
+const ENGINES: Record<string, string> = { vllm: 'vLLM' };
 
 export function engineLabel(engine: string): string {
   return ENGINES[engine] ?? engine;
@@ -35,9 +31,18 @@ const METHODS: Record<string, string> = {
   'http-sampled': 'default sampling',
   'http-greedy': 'greedy',
   http: 'chat benchmark',
-  'llama-bench': 'llama-bench',
 };
 
 export function methodLabel(method: string): string {
   return METHODS[method] ?? method;
+}
+
+/** How a run was measured, for history tables and run pages. */
+export function runKind(r: { kind: string; tier: string | null }): string {
+  if (r.kind === 'speed') return 'chat benchmark';
+  return BENCHMARKS.get(r.tier ?? '')?.name ?? `${r.kind} (${r.tier})`;
+}
+
+export function modelUrl(slug: string, configSlug?: string): string {
+  return `/m/${encodeURIComponent(slug)}${configSlug ? `?c=${encodeURIComponent(configSlug)}` : ''}`;
 }
