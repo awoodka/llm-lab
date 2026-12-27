@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, test } from 'node:test';
 import { createPagesApp } from '../src/app.ts';
 import { openDb, type Db } from '../src/db.ts';
@@ -116,14 +117,21 @@ test('an evals run page lists its results', async () => {
   assert.match(html, /24\.0%/);
 });
 
-test('every script, style and font a page loads is actually served', async () => {
+test('every script, style and font a page loads is served, and a style or script has a new address when it changes', async () => {
   const app = createPagesApp(scoredDb(), probe('up'));
-  const { html } = await get(app, `/m/${MODEL}`);
-  const srcs = [...html.matchAll(/(?:<script src|<link rel="(?:preload|stylesheet|icon)" href)="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(srcs.includes('/static/charts.js') && srcs.includes('/static/host-grotesk-latin.woff2'));
-  for (const src of srcs) {
-    assert.equal((await app.request(src)).status, 200, src);
+  const seen = new Set<string>();
+  for (const page of ['/', '/benchmarks', '/methodology', `/m/${MODEL}`, `/runs/${RUN}`, '/no-such-page']) {
+    const { html } = await get(app, page);
+    for (const [, src] of html.matchAll(/(?:<script src|<link rel="(?:preload|stylesheet|icon)" href)="([^"]+)"/g)) {
+      const res = await app.request(src);
+      assert.equal(res.status, 200, src);
+      const [path, query] = src.split('?');
+      const version = createHash('sha256').update(Buffer.from(await res.arrayBuffer())).digest('hex').slice(0, 8);
+      if (/\.(css|js)$/.test(path)) assert.equal(query, `v=${version}`, `${src} on ${page}`);
+      seen.add(path);
+    }
   }
+  for (const path of ['/static/style.css', '/static/charts.js', '/static/chart.umd.min.js', '/static/host-grotesk-latin.woff2']) assert.ok(seen.has(path), path);
 });
 
 /** Gemma and two Qwen configs, all with chat runs. */

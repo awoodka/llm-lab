@@ -3,6 +3,7 @@ import { raw } from 'hono/html';
 import { DASH } from '../format.ts';
 import type { Hardware, Run } from '../queries.ts';
 import { siteConfig } from '../site.ts';
+import { asset } from '../static.ts';
 
 /** Compact chart description; public/charts.js turns it into a Chart.js config using CSS color tokens. */
 export type ChartSpec = {
@@ -59,7 +60,7 @@ export const Layout = (props: {
           <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
           <link rel="preload" href="/static/young-serif-latin.woff2" as="font" type="font/woff2" crossorigin="" />
           <link rel="preload" href="/static/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin="" />
-          <link rel="stylesheet" href="/static/style.css" />
+          <link rel="stylesheet" href={asset('/static/style.css')} />
         </head>
         <body>
           {props.tab !== 'home' && (
@@ -75,8 +76,8 @@ export const Layout = (props: {
           {props.footer && <footer class="site">{props.footer}</footer>}
           {props.charts && (
             <>
-              <script src="/static/chart.umd.min.js" defer></script>
-              <script src="/static/charts.js" defer></script>
+              <script src={asset('/static/chart.umd.min.js')} defer></script>
+              <script src={asset('/static/charts.js')} defer></script>
             </>
           )}
         </body>
