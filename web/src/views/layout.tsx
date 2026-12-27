@@ -60,6 +60,7 @@ export const Layout = (props: {
           <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
           <link rel="preload" href="/static/young-serif-latin.woff2" as="font" type="font/woff2" crossorigin="" />
           <link rel="preload" href="/static/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin="" />
+          <link rel="stylesheet" href={asset('/static/theme.css')} />
           <link rel="stylesheet" href={asset('/static/style.css')} />
         </head>
         <body>
