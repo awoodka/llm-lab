@@ -79,15 +79,19 @@ export function place(b: Board, s: Standing): [place: string, why: string] {
   return b.standings[1].close ? ['Too close to call', 'the lead could be luck'] : ['Ahead', 'by too much to be luck'];
 }
 
-/** The result in a sentence or two. */
+/** Which leads count, in one sentence. */
 export function verdict(b: Board): string {
-  const [top] = b.standings;
   const names = b.standings.filter((s) => s.close).map((s) => s.name);
-  const most = `${tasksText(top.solved)} of ${b.tasks} ${b.benchmark.item}s`;
-  if (b.standings.length === 1) return `${top.name} solves ${most}.`;
-  if (names.length === 1) return `${top.name} comes first, solving ${most}.`;
-  const who = names.length === b.standings.length && names.length > 2 ? `All ${names.length} models` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `${who} tie for first. ${top.name} solves the most, ${most}, but its lead is too small to rule out luck.`;
+  if (b.standings.length === 1) return '';
+  if (names.length === 1) return `${names[0]} leads by too much to be luck.`;
+  if (names.length === b.standings.length) return 'The scores are too close to call.';
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are too close to call.`;
+}
+
+/** The most VRAM that these runs used at any moment, in MB, or null when no run recorded it. */
+export function peakVram(of: Standing[]): number | null {
+  const peak = Math.max(...of.flatMap((s) => s.run.telemetry.map((t) => t.vram_mb)));
+  return peak > 0 ? peak : null;
 }
 
 /** "35", or "28.5" when two rounds disagree. */

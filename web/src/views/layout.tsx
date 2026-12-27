@@ -28,10 +28,10 @@ export type Tab = 'home' | 'benchmarks';
 const DEFAULT_DESCRIPTION =
   'Open-weight language models on a single RTX 3090: how many tasks each one solves, and the time, energy and VRAM it takes.';
 
-/** Page shell: header nav, Open Graph tags, and the chart scripts only on pages that draw charts. */
+/** Page shell: header nav, which the homepage does without, Open Graph tags, and the chart scripts only on pages that draw charts. */
 export const Layout = (props: {
   title: string;
-  tab: Tab;
+  tab?: Tab;
   /** Path of this page, for og:url. */
   path: string;
   children: Child;
@@ -62,13 +62,15 @@ export const Layout = (props: {
           <link rel="stylesheet" href="/static/style.css" />
         </head>
         <body>
-          <header class="site">
-            <a href="/" class="brand">Local Inference</a>
-            <nav aria-label="Sections">
-              <a href="/benchmarks" aria-current={props.tab === 'benchmarks' ? 'page' : undefined}>Benchmarks</a>
-              {chatUrl && <a href={chatUrl}>Chat</a>}
-            </nav>
-          </header>
+          {props.tab !== 'home' && (
+            <header class="site">
+              <a href="/" class="brand">Local Inference</a>
+              <nav aria-label="Sections">
+                <a href="/benchmarks" aria-current={props.tab === 'benchmarks' ? 'page' : undefined}>Benchmarks</a>
+                {chatUrl && <a href={chatUrl}>Chat</a>}
+              </nav>
+            </header>
+          )}
           <main>{props.children}</main>
           {props.footer && <footer class="site">{props.footer}</footer>}
           {props.charts && (
