@@ -62,7 +62,7 @@ h3 { font-size: 16px; font-weight: 600; margin: 0; }
 .meta { color: var(--muted); margin: 0 0 16px; }
 .crumb { margin: 0 0 12px; font-size: 14px; }
 
-.button, button {
+button {
   font: inherit;
   padding: 6px 14px;
   border-radius: var(--radius);
@@ -71,8 +71,7 @@ h3 { font-size: 16px; font-weight: 600; margin: 0; }
   color: var(--ink);
   cursor: pointer;
 }
-button:hover, .button:hover { border-color: var(--gray); text-decoration: none; }
-.button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 500; }
+button:hover { border-color: var(--gray); }
 
 .table-wrap { overflow-x: auto; margin: 10px 0 16px; }
 table.data { border-collapse: collapse; width: 100%; font-size: 14px; }
@@ -116,17 +115,38 @@ figure.chart figcaption p { margin: 2px 0 8px; font-size: 14px; }
 
 .empty { padding: 24px; border: 1px dashed var(--line); border-radius: var(--radius); }
 
-.verdict { max-width: 62ch; font-size: 18px; line-height: 1.55; margin: 16px 0; }
-
-/* Homepage */
-.intro { max-width: 70ch; margin: 0 0 24px; }
 .lead { font-size: 18px; line-height: 1.55; margin: 0 0 12px; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; margin: 32px 0 8px; }
-.card { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; border: 1px solid var(--line); border-radius: var(--radius); }
-.card h2 { margin: 0; }
-.card p { margin: 0; }
-.card .button { align-self: flex-start; margin-top: auto; }
+/* Homepage */
+.home { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 56px 100px; padding-top: 44px; }
+.home a { color: inherit; }
+.home a:hover { color: var(--accent); text-decoration: none; }
+.home nav { display: grid; gap: 18px; margin: 28px 0; font-size: 18px; }
+.home .status { display: flex; margin-top: 4px; font-size: 14px; color: var(--muted); }
+.home .status strong { font-weight: 400; }
+.home dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: 14px; }
+.home dt { color: var(--muted); }
+.home dd { margin: 0; }
+
+.map { margin: 0; }
+.map figcaption { color: var(--accent); font-weight: 500; }
+.map p { margin: 0; font-size: 14px; color: var(--muted); text-wrap: pretty; }
+.map .axis { margin: 30px 0 14px; text-align: right; }
+.plot { position: relative; height: 460px; margin: 28px 0 0 28px; font-size: 14px; }
+.plot .line { position: absolute; inset-inline: -28px 0; height: 0; line-height: 0; color: var(--muted); }
+.plot .line::after { content: ""; position: absolute; inset: 0 0 auto 28px; border-top: 1px solid var(--hair); }
+.plot .tick { position: absolute; top: calc(100% + 10px); translate: -50%; color: var(--muted); }
+.plot svg { position: absolute; width: 100%; height: 100%; overflow: visible; }
+.plot polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 5; vector-effect: non-scaling-stroke; }
+.spot { position: absolute; }
+.spot::before { content: ""; position: absolute; width: 14px; height: 14px; translate: -50% -50%; border: 2px solid var(--accent); border-radius: 50%; background: var(--bg); }
+.spot.best::before { background: var(--accent); }
+.spot span { position: absolute; top: 0; left: 12px; translate: 0 -50%; font-size: 15px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.spot small { display: block; font: 12px/1.4 var(--mono); }
+.spot:not(:hover, :focus-visible) small:last-child, .spot:is(:hover, :focus-visible) small:nth-last-child(2) { display: none; }
+.spot:is(.left, .below-left, .above-left) span { left: auto; right: 12px; text-align: right; }
+.spot:is(.below-right, .below-left) span { translate: 0 6px; }
+.spot:is(.above-right, .above-left) span { translate: 0 calc(-100% - 6px); }
 
 /* Chat status */
 .status { display: inline-flex; align-items: center; gap: 8px; }
@@ -250,6 +270,10 @@ figure.chart figcaption p { margin: 2px 0 8px; font-size: 14px; }
   #setup thead th:last-child small { display: none; }
 }
 
+@media (max-width: 860px) {
+  .home { grid-template-columns: minmax(0, 1fr); padding-top: 20px; }
+}
+
 /* Too narrow for a number beside every bar: bars alone, with the names slanted over their columns. */
 @media (max-width: 900px) {
   .glance.many { --gap: 6px; --number: 0px; }
@@ -266,6 +290,9 @@ figure.chart figcaption p { margin: 2px 0 8px; font-size: 14px; }
   h2 { font-size: 24px; }
   .bench { margin-top: 64px; }
   .bench h2 { font-size: 26px; }
+  .plot { height: 400px; }
+  .spot span { font-size: min(13px, 3.6vw); }
+  .spot:is(*, :hover, :focus-visible) small { display: none; }
 
   .glance { --name: 92px; --gap: 8px; --number: 31px; --row: 38px; --bar: 14px; }
   .glance tbody { font-size: 13px; line-height: 1.2; text-wrap: balance; }

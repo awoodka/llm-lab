@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { MODEL, QWEN_MODEL, bundle, qwenBundle } from './fixtures.ts';
 import { openDb } from '../src/db.ts';
 import { ingest } from '../src/routes/api.ts';
-import { bestConfig, chatHeadline, getModel, getModels, siteSummary } from '../src/queries.ts';
+import { bestConfig, chatHeadline, fastestChat, getModel, getModels } from '../src/queries.ts';
 
 test('ingest is idempotent and guards changed content', () => {
   const db = openDb(':memory:');
@@ -50,7 +50,7 @@ test('queries expose models, configs and chat-benchmark headline metrics', () =>
   assert.equal(ch.vram?.method, 'http');
 });
 
-test('the site summary picks the fastest and most efficient chat configs', () => {
+test('the fastest chat config leads', () => {
   const db = openDb(':memory:');
   ingest(db, bundle(), false);
   ingest(db, qwenBundle(), false);
@@ -58,9 +58,5 @@ test('the site summary picks the fastest and most efficient chat configs', () =>
   assert.equal(models.length, 2);
   const qwen = models.find((m) => m.slug === QWEN_MODEL)!;
   assert.equal(chatHeadline(bestConfig(qwen)!).ttft?.value, 169);
-  const summary = siteSummary(models);
-  assert.equal(summary.fastestChat?.m.slug, MODEL);
-  assert.equal(summary.efficient?.metric.method, 'http-sampled');
-  assert.equal(summary.models, 2);
-  assert.equal(summary.configs, 2);
+  assert.equal(fastestChat(models)?.m.slug, MODEL);
 });

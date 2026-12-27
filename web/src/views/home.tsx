@@ -1,70 +1,77 @@
-import { boards, tasksText, verdict } from '../board.ts';
-import { engineLabel, modelUrl, num } from '../format.ts';
-import { siteSummary, type ConfigView, type Hardware, type ModelView } from '../queries.ts';
+import { peakVram, tasksText, verdict, type Board } from '../board.ts';
+import { DASH, engineLabel, modelUrl, num } from '../format.ts';
+import { frontier, modelMap, type Dot } from '../map.ts';
+import type { Hardware } from '../queries.ts';
 import { siteConfig } from '../site.ts';
 import type { HostingView } from '../status.ts';
-import { HardwareFooter, Layout, Tile } from './layout.tsx';
+import { Layout } from './layout.tsx';
 import { StatusLine } from './status.tsx';
 
-const INTRO =
-  "Local Inference is my lab for running open-weight language models on one RTX 3090 at its stock 350 W. I tune a setup for each model, give them all the same real coding and terminal tasks, and count how many they solve. Every number comes from a scripted, hash-locked config, so results are reproducible.";
+const CODE = 'https://github.com/awoodka/llm-lab';
 
-/** The intro, the headline numbers, and the ways into chat and benchmarks. */
-export const HomePage = ({ models, view, hardware }: { models: ModelView[]; view: HostingView; hardware: Hardware }) => {
+/** Where to go, what it runs on, and one picture: the tasks each model solves against its speed. */
+export const HomePage = ({ board, view, hardware }: { board: Board | undefined; view: HostingView; hardware: Hardware }) => {
   const { chatUrl } = siteConfig();
-  // The first benchmark leads once it has results; until then the speed tiles stand.
-  const [board] = boards(models);
-  const summary = siteSummary(models);
-  const lead = summary.fastestChat;
-  const withEngine = (x: { m: ModelView; cfg: ConfigView }) => <><a href={modelUrl(x.m.slug, x.cfg.slug)}>{x.m.name}</a> · {engineLabel(x.m.engine)}</>;
   return (
-    <Layout title="Local Inference · open-weight LLMs on one RTX 3090" tab="home" path="/" footer={<HardwareFooter {...hardware} />}>
-      <section class="intro">
-        <h1>Local Inference</h1>
-        <p class="lead">{INTRO}</p>
-        <p><a href="/methodology">How it's measured →</a></p>
-      </section>
-
-      {board ? (
-        <section aria-label="Headline results">
-          <p class="verdict">{verdict(board)} <a href="/benchmarks">See all results →</a></p>
-          <div class="tiles">
-            {board.standings.slice(0, 3).map((s) => (
-              <Tile
-                label={s.name}
-                value={tasksText(s.solved)}
-                unit={`of ${board.tasks} ${board.benchmark.item}s`}
-                note={<a href={modelUrl(s.m.slug, s.cfg.slug)}>{num(s.minutes.total, 1)} min per {board.benchmark.item}</a>}
-              />
-            ))}
-          </div>
+    <Layout title="Local Inference · open-weight LLMs on one RTX 3090" tab="home" path="/">
+      <div class="home">
+        <section>
+          <h1>Local Inference</h1>
+          <p class="lead">Open-weight models on one RTX 3090. Each gets its own tuned setup{board && ` and the same ${board.benchmark.kind.toLowerCase()} ${board.benchmark.item}s`}.</p>
+          <nav aria-label="Sections">
+            <div>{chatUrl ? <a href={chatUrl}>Chat</a> : 'Chat'}<StatusLine view={view} /></div>
+            <a href="/benchmarks">Benchmarks</a>
+            <a href={CODE}>Code</a>
+          </nav>
+          <Machine {...hardware} />
         </section>
-      ) : lead ? (
-        <section class="tiles" aria-label="Headline results">
-          <Tile label="Fastest chat generation" value={num(lead.metric.value)} unit="t/s" note={withEngine(lead)} />
-          {summary.efficient && (
-            <Tile label="Best chat efficiency" value={num(summary.efficient.metric.value)} unit="tok/J" note={withEngine(summary.efficient)} />
-          )}
-          <Tile label="Benchmarked" value={String(summary.models)} unit={summary.models === 1 ? 'model' : 'models'} note={`${summary.configs} ${summary.configs === 1 ? 'config' : 'configs'}`} />
-        </section>
-      ) : (
-        <section class="empty"><p>No published results yet.</p></section>
-      )}
-
-      <section class="cards">
-        <article class="card">
-          <h2>Chat</h2>
-          <p>Talk to the model this machine is hosting right now, running entirely on the RTX 3090.</p>
-          <StatusLine view={view} />
-          <p class="muted small">Private: sign-in required.</p>
-          {chatUrl && <a class="button primary" href={chatUrl}>Open chat ↗</a>}
-        </article>
-        <article class="card">
-          <h2>Benchmarks</h2>
-          <p>How many tasks each model solves, with its speed, time, tokens and energy, the VRAM it needs and the exact command that starts it.</p>
-          <a class="button primary" href="/benchmarks">View benchmarks →</a>
-        </article>
-      </section>
+        {board ? <SpeedMap b={board} /> : <section class="empty">No published results yet.</section>}
+      </div>
     </Layout>
+  );
+};
+
+const Machine = ({ hardware: [h], builds }: Hardware) => h && (
+  <dl>
+    <dt>GPU</dt><dd>{h.gpu_name.replace(/^NVIDIA (GeForce )?/, '')}, {Math.round(h.gpu_vram_mb / 1024)} GB, {h.power_limit_w} W</dd>
+    <dt>CPU</dt><dd>{h.cpu_model.replace(/^AMD |^Intel\S* |\s+\d+-Core Processor$/g, '')}</dd>
+    <dt>RAM</dt><dd>{Math.round(h.ram_mb / 1024)} GB</dd>
+    <dt>Engines</dt><dd>{[...new Set(builds.map((b) => engineLabel(b.engine)))].join(', ')}</dd>
+  </dl>
+);
+
+const percent = (share: number) => `${(share * 100).toFixed(2)}%`;
+
+const SpeedMap = ({ b }: { b: Board }) => {
+  const { dots, solved, speed } = modelMap(b);
+  const best = frontier(dots);
+  return (
+    <figure class="map">
+      <figcaption>{b.benchmark.kind} {b.benchmark.item}s solved, of {b.tasks}</figcaption>
+      <div class="plot">
+        {solved.map((t) => <span class="line" style={`bottom:${percent(t.at)}`}>{t.value}</span>)}
+        {speed.map((t) => <span class="tick" style={`left:${percent(t.at)}`}>{t.value}</span>)}
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <polyline points={best.map((d) => `${d.x * 100},${100 - d.y * 100}`).join(' ')} />
+        </svg>
+        {dots.map((d) => <Spot b={b} d={d} />)}
+      </div>
+      <p class="axis">Tokens per second →</p>
+      <p>{best.length > 1 && 'The dashed line joins the best trade-offs. '}{verdict(b)}</p>
+    </figure>
+  );
+};
+
+/** A model's dot and name. Pointing at it swaps the setup for the two numbers it stands on. */
+const Spot = ({ b, d: { s, x, y, best, side } }: { b: Board; d: Dot }) => {
+  const vram = peakVram([s]);
+  return (
+    <a class={`spot ${best ? 'best ' : ''}${side}`} style={`left:${percent(x)};bottom:${percent(y)}`} href={modelUrl(s.m.slug, s.cfg.slug)}>
+      <span>
+        {s.name}
+        <small>{s.m.quant} · {vram ? `${num(vram / 1024, 1)} GB` : DASH}</small>
+        <small>{tasksText(s.solved)} {b.benchmark.item}s · {num(s.tps, 0)} tok/s</small>
+      </span>
+    </a>
   );
 };

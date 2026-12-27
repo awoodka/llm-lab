@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { boards } from '../board.ts';
 import type { Db } from '../db.ts';
-import { bestConfig, getHardware, getHistory, getHosted, getModel, getModels, getPause, getRun, siteSummary } from '../queries.ts';
+import { bestConfig, getHardware, getHistory, getHosted, getModel, getModels, getPause, getRun, fastestChat } from '../queries.ts';
 import { hostingView, type ProbeFn } from '../status.ts';
 import { BenchmarksPage } from '../views/benchmarks.tsx';
 import { HomePage } from '../views/home.tsx';
@@ -13,7 +13,7 @@ import { RunPage } from '../views/run.tsx';
 /** Branded 404, registered on the top-level pages app (see app.ts). */
 export function notFoundPage(c: Context) {
   return c.html(
-    <Layout title="Not found" tab="home" path={c.req.path}>
+    <Layout title="Not found" path={c.req.path}>
       <h1>Not found</h1>
       <p><a href="/">Homepage</a> · <a href="/benchmarks">All benchmarks</a></p>
     </Layout>,
@@ -25,11 +25,11 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
   const app = new Hono();
   const hosting = async () => hostingView(await probe(), getHosted(db), getPause(db));
 
-  app.get('/', async (c) => c.html(<HomePage models={getModels(db)} view={await hosting()} hardware={getHardware(db)} />));
+  app.get('/', async (c) => c.html(<HomePage board={boards(getModels(db))[0]} view={await hosting()} hardware={getHardware(db)} />));
 
   // alexwoodka.com reads the lead speed at build time for its footer
   app.get('/status.json', (c) => {
-    const lead = siteSummary(getModels(db)).fastestChat;
+    const lead = fastestChat(getModels(db));
     return lead ? c.json({ decode_tok_s: lead.metric.value }) : c.notFound();
   });
 

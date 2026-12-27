@@ -42,17 +42,18 @@ afterEach(() => {
   delete process.env.PUBLIC_ORIGIN;
 });
 
-test('the homepage has the intro, headline numbers, live status and both entries', async () => {
+test('the homepage says what this is, what it runs on, and where to go', async () => {
   const { status, html } = await get(createPagesApp(seeded(), probe('up')), '/');
   assert.equal(status, 200);
   assert.match(html, /<h1>Local Inference<\/h1>/);
-  assert.match(html, /Fastest chat generation<\/div><div class="tile-value">176<[\s\S]*Gemma 3 4B IT W4A16<\/a> · vLLM/);
-  assert.match(html, /Best chat efficiency[\s\S]*0\.72/, '175.9 / 245');
+  assert.match(html, /<dt>GPU<\/dt><dd>RTX 3090, 24 GB, 280 W<\/dd>/);
+  assert.match(html, /<dt>Engines<\/dt><dd>vLLM<\/dd>/);
+  assert.match(html, /No published results yet/);
   assert.match(html, /<strong>Online<\/strong>/);
-  assert.ok(html.includes(`href="${CHAT}">Open chat`), 'the chat entry goes straight to CHAT_URL');
-  assert.match(html, /href="\/benchmarks">View benchmarks/);
+  assert.ok(html.includes(`href="${CHAT}">Chat<`), 'the chat entry goes straight to CHAT_URL');
+  assert.match(html, /href="\/benchmarks">Benchmarks</);
   assert.match(html, /property="og:url" content="https:\/\/site\.example\.test\/"/);
-  assert.doesNotMatch(html, /chart\.umd\.min\.js/, 'the homepage draws no charts');
+  assert.doesNotMatch(html, /<script/);
 });
 
 test('benchmarks, methodology, model and run pages render', async () => {
@@ -93,9 +94,7 @@ test('throttled runs are marked and never feed the headline numbers', async () =
   ingest(db, bundle({ runId: '5e8d2a1b-3c4d-4e5f-8a9b-0c1d2e3f4a5b', sha: 'sha-hot', configHash: 'hash-hot', configSlug: 'hot', throttled: true, decode: 999 }), false);
   const app = createPagesApp(db, probe('up'));
 
-  const home = await get(app, '/');
-  assert.doesNotMatch(home.html, /999/);
-  assert.match(home.html, /Fastest chat generation[\s\S]*176/);
+  assert.deepEqual(JSON.parse((await get(app, '/status.json')).html), { decode_tok_s: 175.9 });
 
   const model = await get(app, `/m/${MODEL}`);
   assert.match(model.html, /Chat generation<\/div><div class="tile-value">176</, 'a model opens on a config that was not throttled');

@@ -28,7 +28,7 @@ const from = (first: number, last: number) => (task: number) => task >= first &&
 test('a clear leader comes first, and the rest are behind it', () => {
   const b = site(codingBundle('a', upTo(38)), codingBundle('b', upTo(20)), codingBundle('c', upTo(22))).board();
   assert.deepEqual(b.standings.map((s) => [s.name, s.close, s.solved]), [['Model A', true, 38], ['Model C', false, 22], ['Model B', false, 20]]);
-  assert.equal(verdict(b), 'Model A comes first, solving 38 of 40 tasks.');
+  assert.equal(verdict(b), 'Model A leads by too much to be luck.');
 });
 
 test('everything from the first clearly beaten score down is behind, even a model that luck could explain', () => {
@@ -65,13 +65,13 @@ test('two quants of one base model go by the names the lab gives them', () => {
   assert.deepEqual(b.standings.map((s) => s.name), ['model-a/fast', 'model-b/fast', 'Model C']);
 });
 
-test('a lead that could be luck is called a tie, and still says who solved the most', () => {
+test('a lead that could be luck is called too close', () => {
   const b = site(codingBundle('a', upTo(30)), codingBundle('b', (t, round) => t <= 28 || (t === 29 && round === 1))).board();
-  assert.equal(verdict(b), 'Model A and Model B tie for first. Model A solves the most, 30 of 40 tasks, but its lead is too small to rule out luck.');
+  assert.equal(verdict(b), 'The scores are too close to call.');
   assert.equal(b.standings[1].solved, 28.5, 'solved in one round of two counts as a half');
 
-  const three = site(codingBundle('a', upTo(30)), codingBundle('b', upTo(29)), codingBundle('c', upTo(29))).board();
-  assert.match(verdict(three), /^All 3 models tie for first\. Model A solves the most/);
+  const three = site(codingBundle('a', upTo(30)), codingBundle('b', upTo(29)), codingBundle('c', upTo(5))).board();
+  assert.equal(verdict(three), 'Model A and Model B are too close to call.');
 });
 
 test('only tasks that every model was graded on count, and only runs of the same task list', () => {
@@ -151,9 +151,13 @@ test('a new benchmark needs one entry: its runs are taken, and every page shows 
   assert.match(words(await page(`/runs/${onWriting[2].run.id}`)), /Kind Prose 1\.0/);
 });
 
-test('the homepage opens with the verdict', async () => {
+test('the homepage maps every model, and each dot opens its model', async () => {
   const { html } = await site(codingBundle('a', upTo(38)), codingBundle('b', upTo(20))).page('/');
-  assert.match(html, /class="verdict">Model A comes first[\s\S]*Model A<\/div><div class="tile-value">38<span class="tile-unit"> of 40 tasks/);
+  assert.match(html, /<figcaption>Coding tasks solved, of 40<\/figcaption>/);
+  assert.match(words(html), /Model A Q4_K · 19\.5 GB 38 tasks · 50 tok\/s Model B Q4_K · 19\.5 GB 20 tasks · 50 tok\/s/);
+  assert.deepEqual([...html.matchAll(/class="spot [^>]*href="([^"]*)"/g)].map((m) => m[1]), ['/m/model-a?c=fast', '/m/model-b?c=fast']);
+  assert.match(html, /Model A leads by too much to be luck\./);
+  assert.doesNotMatch(html, /dashed line/, 'one best model has nothing to trade off');
 });
 
 test('a model page and its run page show the coding results', async () => {

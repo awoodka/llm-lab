@@ -1,4 +1,4 @@
-import { place, tasksText, type Board, type Split, type Standing } from '../board.ts';
+import { peakVram, place, tasksText, type Board, type Split, type Standing } from '../board.ts';
 import { DASH, engineLabel, modelUrl, num } from '../format.ts';
 import type { ModelView } from '../queries.ts';
 import { Layout } from './layout.tsx';
@@ -120,8 +120,8 @@ const Splits = (props: { b: Board; title: string; unit: string; keys: [string, s
 const Setup = ({ boards }: { boards: Board[] }) => {
   const configs = [...Map.groupBy(boards.flatMap((b) => b.standings), (s) => s.cfg).values()];
   const vram = (of: Standing[]) => {
-    const peak = Math.max(...of.flatMap((s) => s.run.telemetry.map((t) => t.vram_mb)));
-    return peak > 0 ? <Bar value={num(peak / 1024, 1)} share={width(peak, of[0].run.gpu_vram_mb)} /> : <Bar value={DASH} share="" />;
+    const peak = peakVram(of);
+    return peak ? <Bar value={num(peak / 1024, 1)} share={width(peak, of[0].run.gpu_vram_mb)} /> : <Bar value={DASH} share="" />;
   };
   const row = (of: Standing[]) => {
     const [s] = of, { params_b, active_params_b } = s.m.base;

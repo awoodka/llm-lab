@@ -231,13 +231,10 @@ export function bestConfig(model: ModelView): ConfigView | undefined {
   return [...model.configs].sort((a, b) => Number(isUsable(b)) - Number(isUsable(a)) || speed(b) - speed(a))[0];
 }
 
-/** Homepage headline numbers. */
-export function siteSummary(models: ModelView[]) {
-  const rows = chatRows(models);
-  const best = (key: 'decode' | 'tokJ') =>
-    rows
-      .flatMap(({ m, cfg, ch }) => (isUsable(cfg) && ch[key] ? [{ m, cfg, metric: ch[key] }] : []))
-      .sort((a, b) => b.metric.value - a.metric.value)
-      .at(0);
-  return { models: new Set(rows.map((r) => r.m)).size, configs: rows.length, fastestChat: best('decode'), efficient: best('tokJ') };
+/** The fastest decode speed of the chat benchmark, over every config. */
+export function fastestChat(models: ModelView[]) {
+  return chatRows(models)
+    .flatMap(({ m, cfg, ch }) => (isUsable(cfg) && ch.decode ? [{ m, cfg, metric: ch.decode }] : []))
+    .sort((a, b) => b.metric.value - a.metric.value)
+    .at(0);
 }
