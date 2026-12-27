@@ -31,7 +31,7 @@ export const Methodology = (props: Hardware) => (
       <p>Hardware details appear here once results are published.</p>
     )}
 
-    <h2 id="coding">Coding: Terminal-Bench 2.1</h2>
+    <h2 id="terminal-bench">Coding: Terminal-Bench 2.1</h2>
     <p>
       <a href="https://www.tbench.ai">Terminal-Bench</a> gives a model a Linux container, a terminal and a job to do, such
       as fixing code, recovering data or setting up a server. The model works alone until it says it is done or runs out of

@@ -1,8 +1,9 @@
-import { tasksText, verdict, type Board, type Standing, type Task } from '../board.ts';
+import { place, tasksText, verdict, type Board, type Standing, type Task } from '../board.ts';
 import { DASH, engineLabel, num } from '../format.ts';
 import type { Attempt, Run } from '../queries.ts';
+import { likelyRange } from '../scoring.ts';
 
-const name = (s: Standing) => s.m.base.name;
+const name = (s: Standing) => s.name;
 const percent = (share: number) => `${num(share * 100, 0)}%`;
 const sentence = (slug: string) => slug[0].toUpperCase() + slug.slice(1).replaceAll('-', ' ');
 
@@ -22,14 +23,14 @@ export const CodingBoard = (props: { board: Board; href: (s: Standing) => string
         <table class="data">
           <thead>
             <tr>
-              <th class="num">Rank</th><th>Model</th><th class="num">Tasks solved</th><th>Likely range</th>
+              <th></th><th>Model</th><th class="num">Tasks solved</th><th>Likely range</th>
               <th class="num">Out of time</th><th class="num">Minutes per task</th><th class="num">Tokens/s</th>
             </tr>
           </thead>
           <tbody>
             {b.standings.map((s) => (
               <tr>
-                <td class="num rank">{s.tied ? `=${s.rank}` : s.rank}</td>
+                <td class="rank">{place(b, s)[0]}</td>
                 <td>
                   <div class="model-name"><a href={href(s)}>{name(s)}</a></div>
                   <div class="muted small model-sub">{s.m.quant} · {engineLabel(s.m.engine)} · {s.cfg.name}</div>
@@ -37,7 +38,7 @@ export const CodingBoard = (props: { board: Board; href: (s: Standing) => string
                 <td class="num"><strong>{tasksText(s.solved)}</strong> of {b.tasks.length}<div class="muted small">{percent(s.solved / b.tasks.length)}</div></td>
                 <td><Range s={s} n={b.tasks.length} /></td>
                 <td class="num">{s.timeouts} of {b.tasks.length * b.rounds}</td>
-                <td class="num">{num(s.minutes, 1)}</td>
+                <td class="num">{num(s.minutes.total, 1)}</td>
                 <td class="num">{num(s.tps, 0)}</td>
               </tr>
             ))}
@@ -45,8 +46,8 @@ export const CodingBoard = (props: { board: Board; href: (s: Standing) => string
         </table>
       </div>
       <p class="muted small">
-        Every model tries every task {b.rounds === 1 ? 'once' : b.rounds === 2 ? 'twice' : `${b.rounds} times`}, and tasks solved is the average round. Models
-        share a rank when the gap between them could be luck. A try that runs out of time still counts as solved if its work passes the tests. Minutes per task is the median. Tokens/s includes the time spent reading prompts.
+        Every model tries every task {b.rounds === 1 ? 'once' : b.rounds === 2 ? 'twice' : `${b.rounds} times`}, and tasks solved is the average round. Models are too close to call when the leader's lead
+        over them could be luck. A try that runs out of time still counts as solved if its work passes the tests. Minutes per task is the average. Tokens/s includes the time spent reading prompts.
       </p>
 
       {b.standings.length > 1 && b.split.length > 0 && (
@@ -81,12 +82,13 @@ export const CodingBoard = (props: { board: Board; href: (s: Standing) => string
 
 /** Tasks solved as a dot, with the likely range as a line behind it, on a scale from none to all of the tasks. */
 const Range = ({ s, n }: { s: Standing; n: number }) => {
+  const range = likelyRange(s.shares);
   const at = (tasks: number) => `${(tasks / n) * 100}%`;
-  const text = `${tasksText(s.range.lo)} to ${tasksText(s.range.hi)}`;
+  const text = `${tasksText(range.lo)} to ${tasksText(range.hi)}`;
   return (
     <div title={`Solved ${tasksText(s.solved)} of ${n}. Another set of tasks like these would likely give ${text}.`}>
       <div class="range" aria-hidden="true">
-        <span class="range-line" style={`left:${at(s.range.lo)};width:${at(s.range.hi - s.range.lo)}`}></span>
+        <span class="range-line" style={`left:${at(range.lo)};width:${at(range.hi - range.lo)}`}></span>
         <span class="range-dot" style={`left:${at(s.solved)}`}></span>
       </div>
       <div class="muted small">{text}</div>

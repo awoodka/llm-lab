@@ -1,4 +1,4 @@
-import { board } from '../board.ts';
+import { boards } from '../board.ts';
 import { DASH, depthLabel, engineLabel, gb, modelUrl, num } from '../format.ts';
 import { bestConfig, chatRows, type ChatRow, type Hardware, type ModelView } from '../queries.ts';
 import { siteConfig } from '../site.ts';
@@ -17,7 +17,7 @@ const qs = (current: Query, patch: Query) => `?${new URLSearchParams({ ...curren
 /** Coding first, speed alongside. */
 export const BenchmarksPage = ({ models, q, view, hardware }: { models: ModelView[]; q: Query; view: HostingView; hardware: Hardware }) => {
   const { chatUrl } = siteConfig();
-  const coding = board(models);
+  const [coding] = boards(models);
   // Coding is the default view, but an empty table helps nobody: fall back until it has rows.
   const tab = q.view === 'speed' || (q.view !== 'coding' && !coding) ? 'speed' : 'coding';
   return (
@@ -49,7 +49,7 @@ export const BenchmarksPage = ({ models, q, view, hardware }: { models: ModelVie
             <a href={qs(q, { view: 'speed' })} aria-current={tab === 'speed' ? 'page' : undefined}>Speed</a>
           </nav>
           <p class="meta">
-            {tab === 'coding' ? CODING_INTRO : 'Local model performance, measured on one machine.'} <a href={tab === 'coding' ? '/methodology#coding' : '/methodology'}>How it's measured</a>
+            {tab === 'coding' ? CODING_INTRO : 'Local model performance, measured on one machine.'} <a href={tab === 'coding' ? '/methodology#terminal-bench' : '/methodology'}>How it's measured</a>
           </p>
 
           {tab === 'coding' ? (

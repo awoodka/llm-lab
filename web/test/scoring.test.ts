@@ -9,10 +9,15 @@ for (const [better, worse, same, clear] of [[7, 0, 34, true], [4, 0, 37, false],
   test(`beats: ${better} tasks better and ${worse} worse is ${clear ? 'a clear lead' : 'too close to call'}`, () => {
     const a = [...times(better, 1), ...times(worse, 0), ...times(same, 1)];
     const b = [...times(better, 0), ...times(worse, 1), ...times(same, 1)];
-    assert.equal(beats(a, b), clear);
-    assert.equal(beats(b, a), false);
+    assert.equal(beats(a, b, 3), clear);
+    assert.equal(beats(b, a, 3), false);
   });
 }
+
+test('the more models there are, the surer each lead has to be', () => {
+  const [a, b] = [times(41, 1), [...times(4, 0), ...times(37, 1)]];
+  assert.deepEqual([2, 3].map((models) => beats(a, b, models)), [true, false], 'luck undoes this lead 1.5% of the time');
+});
 
 test('the likely range surrounds the score and stays within the number of tasks', () => {
   const half = likelyRange([...times(20, 1), ...times(20, 0)]);

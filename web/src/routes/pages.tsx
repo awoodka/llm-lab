@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono';
-import { board } from '../board.ts';
+import { boards } from '../board.ts';
 import type { Db } from '../db.ts';
 import { bestConfig, getHardware, getHistory, getHosted, getModel, getModels, getPause, getRun, siteSummary } from '../queries.ts';
 import { hostingView, type ProbeFn } from '../status.ts';
@@ -53,11 +53,11 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     const model = getModel(db, c.req.param('slug'));
     if (!model) return c.notFound();
     const models = getModels(db);
-    const coding = board(models);
-    const ranked = coding?.standings.find((s) => s.m.id === model.id)?.cfg.slug;
-    const cfg = model.configs.find((x) => x.slug === (c.req.query('c') ?? ranked)) ?? bestConfig(model);
+    const results = boards(models);
+    const tested = results.flatMap((b) => b.standings).find((s) => s.m.id === model.id)?.cfg.slug;
+    const cfg = model.configs.find((x) => x.slug === (c.req.query('c') ?? tested)) ?? bestConfig(model);
     if (!cfg) return c.notFound();
-    return c.html(<ModelPage model={model} cfg={cfg} coding={coding} models={models} history={getHistory(db, cfg.id)} hardware={getHardware(db)} />);
+    return c.html(<ModelPage model={model} cfg={cfg} boards={results} models={models} history={getHistory(db, cfg.id)} hardware={getHardware(db)} />);
   });
 
   app.get('/runs/:id', (c) => {

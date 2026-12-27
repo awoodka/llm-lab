@@ -1,4 +1,4 @@
-import { board, tasksText, verdict } from '../board.ts';
+import { boards, tasksText, verdict } from '../board.ts';
 import { engineLabel, modelUrl, num } from '../format.ts';
 import { siteSummary, type ConfigView, type Hardware, type ModelView } from '../queries.ts';
 import { siteConfig } from '../site.ts';
@@ -12,8 +12,8 @@ const INTRO =
 /** The intro, the headline numbers, and the ways into chat and benchmarks. */
 export const HomePage = ({ models, view, hardware }: { models: ModelView[]; view: HostingView; hardware: Hardware }) => {
   const { chatUrl } = siteConfig();
-  // The coding ranking leads once there is one; until then the speed tiles stand.
-  const coding = board(models);
+  // The first benchmark leads once it has results; until then the speed tiles stand.
+  const [board] = boards(models);
   const summary = siteSummary(models);
   const lead = summary.fastestChat;
   const withEngine = (x: { m: ModelView; cfg: ConfigView }) => <><a href={modelUrl(x.m.slug, x.cfg.slug)}>{x.m.name}</a> · {engineLabel(x.m.engine)}</>;
@@ -25,16 +25,16 @@ export const HomePage = ({ models, view, hardware }: { models: ModelView[]; view
         <p><a href="/methodology">How it's measured →</a></p>
       </section>
 
-      {coding ? (
+      {board ? (
         <section aria-label="Headline results">
-          <p class="verdict">{verdict(coding)} <a href="/benchmarks">See every task →</a></p>
+          <p class="verdict">{verdict(board)} <a href="/benchmarks">See every task →</a></p>
           <div class="tiles">
-            {coding.standings.slice(0, 3).map((s) => (
+            {board.standings.slice(0, 3).map((s) => (
               <Tile
-                label={s.m.base.name}
+                label={s.name}
                 value={tasksText(s.solved)}
-                unit={`of ${coding.tasks.length} tasks`}
-                note={<a href={modelUrl(s.m.slug, s.cfg.slug)}>median {num(s.minutes, 1)} min per task</a>}
+                unit={`of ${board.tasks.length} ${board.benchmark.item}s`}
+                note={<a href={modelUrl(s.m.slug, s.cfg.slug)}>{num(s.minutes.total, 1)} min per {board.benchmark.item}</a>}
               />
             ))}
           </div>
