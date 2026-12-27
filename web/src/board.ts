@@ -67,7 +67,8 @@ function board(tier: string, benchmark: Benchmark, tested: Tested[]): Board | nu
     const tries = tasks.map((t) => byTask.get(t)!);
     return { ...x, shares: tries.map((of) => solvedIn(of) / rounds), solved: solvedIn(tries.flat()) / rounds, ...averages(tries.flat()) };
   }).sort((a, b) => b.solved - a.solved);
-  const beaten = scored.find((s) => beats(scored[0].shares, s.shares, scored.length));
+  const [leader, ...others] = scored;
+  const beaten = others.find((s) => beats(leader.shares, s.shares, scored.length));
   return { tier, benchmark, rounds, tasks: tasks.length, standings: scored.map((s) => ({ ...s, close: !beaten || s.solved > beaten.solved })) };
 }
 

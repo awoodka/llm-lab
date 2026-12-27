@@ -104,8 +104,10 @@ test('the benchmarks page shows every model on one benchmark, and what it runs w
 });
 
 test('one model alone is neither ahead nor behind', async () => {
-  const { html } = await site(codingBundle('a', upTo(38))).page('/benchmarks');
-  assert.match(html, /Only model tested/);
+  const { board, page } = site(codingBundle('a', upTo(38)));
+  const { html } = await page('/benchmarks');
+  assert.equal(board().standings[0].close, true, 'it leads, with nobody to beat');
+  assert.equal(html.match(/Only model tested/g)?.length, 1);
   assert.doesNotMatch(html, /luck/);
 });
 
