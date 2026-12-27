@@ -46,7 +46,11 @@ export type Run = {
   engine: string;
   engine_version: string | null;
   commit_sha: string | null;
+  /** The GitHub project, `owner/name`, and commit whose script starts the model. */
+  launcher_repo: string | null;
+  launcher_commit: string | null;
   driver: string;
+  gpu_vram_mb: number;
   config_slug: string;
   config_name: string;
   model_slug: string;
@@ -91,7 +95,8 @@ export type ModelView = {
 
 const RUN_SQL = `
   SELECT r.id, r.kind, r.tier, r.started_at, r.duration_s, r.throttled, r.cli_args, r.lab_version, r.telemetry_json, r.raw_json,
-         e.engine, e.version AS engine_version, e.commit_sha, h.driver,
+         e.engine, e.version AS engine_version, e.commit_sha, h.driver, h.gpu_vram_mb,
+         e.extra_json ->> 'launcher_repo' AS launcher_repo, e.extra_json ->> 'launcher_commit' AS launcher_commit,
          c.slug AS config_slug, c.name AS config_name, m.slug AS model_slug, m.name AS model_name
   FROM runs r
   JOIN engine_builds e ON e.id = r.engine_build_id

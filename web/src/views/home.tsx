@@ -27,13 +27,13 @@ export const HomePage = ({ models, view, hardware }: { models: ModelView[]; view
 
       {board ? (
         <section aria-label="Headline results">
-          <p class="verdict">{verdict(board)} <a href="/benchmarks">See every task →</a></p>
+          <p class="verdict">{verdict(board)} <a href="/benchmarks">See all results →</a></p>
           <div class="tiles">
             {board.standings.slice(0, 3).map((s) => (
               <Tile
                 label={s.name}
                 value={tasksText(s.solved)}
-                unit={`of ${board.tasks.length} ${board.benchmark.item}s`}
+                unit={`of ${board.tasks} ${board.benchmark.item}s`}
                 note={<a href={modelUrl(s.m.slug, s.cfg.slug)}>{num(s.minutes.total, 1)} min per {board.benchmark.item}</a>}
               />
             ))}
@@ -61,7 +61,7 @@ export const HomePage = ({ models, view, hardware }: { models: ModelView[]; view
         </article>
         <article class="card">
           <h2>Benchmarks</h2>
-          <p>Models ranked by the coding tasks they solve, and their speed measured separately: chat generation, VRAM, power and efficiency, with the exact launch command for each.</p>
+          <p>How many tasks each model solves, with its speed, time, tokens and energy, the VRAM it needs and the exact command that starts it.</p>
           <a class="button primary" href="/benchmarks">View benchmarks →</a>
         </article>
       </section>

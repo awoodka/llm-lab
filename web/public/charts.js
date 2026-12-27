@@ -5,7 +5,7 @@
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   const fmt = (v) => {
-    if (v == null || Number.isNaN(v)) return '—';
+    if (v == null || Number.isNaN(v)) return '–';
     const a = Math.abs(v);
     const d = a >= 100 ? 0 : a >= 10 ? 1 : 2;
     return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });

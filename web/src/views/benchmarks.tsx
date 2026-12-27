@@ -1,171 +1,160 @@
-import { boards } from '../board.ts';
-import { DASH, depthLabel, engineLabel, gb, modelUrl, num } from '../format.ts';
-import { bestConfig, chatRows, type ChatRow, type Hardware, type ModelView } from '../queries.ts';
-import { siteConfig } from '../site.ts';
-import type { HostingView } from '../status.ts';
-import { CodingBoard } from './board.tsx';
-import { Chart, HardwareFooter, Layout, type ChartSpec } from './layout.tsx';
-import { StatusLine } from './status.tsx';
+import { place, tasksText, type Board, type Split, type Standing } from '../board.ts';
+import { DASH, engineLabel, modelUrl, num } from '../format.ts';
+import type { ModelView } from '../queries.ts';
+import { Layout } from './layout.tsx';
 
-const CODING_INTRO =
-  'Each model works on its own in a Linux terminal, on tasks such as fixing code, recovering data and setting up servers. It has 15 minutes per task at most, so speed counts too.';
+/** Every model on every benchmark at a glance, then each benchmark in depth, then what the models run with. */
+export const BenchmarksPage = ({ boards }: { boards: Board[] }) => (
+  <Layout
+    title="Benchmarks"
+    tab="benchmarks"
+    path="/benchmarks"
+    description="Open-weight models on one RTX 3090: how many tasks each one solves, and the speed, time, tokens and energy it takes."
+  >
+    <h1>Benchmarks</h1>
+    <p class="about">Open-weight models on one RTX 3090. <a href="/methodology">How it's measured</a></p>
+    {boards.length > 1 && <Glance boards={boards} />}
+    {boards.map((b) => <Depth b={b} />)}
+    {boards.length > 0 ? <Setup boards={boards} /> : <section class="empty">No published results yet.</section>}
+  </Layout>
+);
 
-type Query = Record<string, string>;
+const unit = (b: Board) => `${b.benchmark.item}s solved, of ${b.tasks}`;
+const width = (value: number, of: number) => `width:${(value / of) * 100}%`;
+const thousands = (n: number) => (n < 1000 ? num(n, 0) : `${num(n / 1000, n < 10_000 ? 1 : 0)}k`);
+const NameLink = ({ s }: { s: Standing }) => <a href={modelUrl(s.m.slug, s.cfg.slug)}>{s.name}</a>;
 
-const qs = (current: Query, patch: Query) => `?${new URLSearchParams({ ...current, ...patch })}`;
-
-/** Coding first, speed alongside. */
-export const BenchmarksPage = ({ models, q, view, hardware }: { models: ModelView[]; q: Query; view: HostingView; hardware: Hardware }) => {
-  const { chatUrl } = siteConfig();
-  const [coding] = boards(models);
-  // Coding is the default view, but an empty table helps nobody: fall back until it has rows.
-  const tab = q.view === 'speed' || (q.view !== 'coding' && !coding) ? 'speed' : 'coding';
+const Glance = ({ boards }: { boards: Board[] }) => {
+  const models = [...new Set(boards.flatMap((b) => b.standings.map((s) => s.m)))];
+  const name = (m: ModelView) => (models.some((x) => x !== m && x.base.slug === m.base.slug) ? m.slug : m.base.name);
+  // Sorting keeps the order of the first benchmark among models with as much green.
+  const rows = models
+    .map((m) => ({ m, results: boards.map((b) => b.standings.find((s) => s.m === m)) }))
+    .sort((a, b) => b.results.filter((s) => s?.close).length - a.results.filter((s) => s?.close).length);
   return (
-    <Layout
-      title="Benchmarks"
-      tab="benchmarks"
-      path="/benchmarks"
-      description={
-        tab === 'coding'
-          ? 'Open-weight models on one RTX 3090, ranked by the Terminal-Bench 2.1 coding tasks they solve.'
-          : 'Every model and config benchmarked on one RTX 3090, side by side: chat generation speed, time to first token, VRAM, power and tokens per joule.'
-      }
-      charts={tab === 'speed'}
-      footer={<HardwareFooter {...hardware} />}
-    >
-      <section class="banner">
-        <StatusLine view={view} />
-        {chatUrl && <a class="button" href={chatUrl}>Open chat ↗</a>}
-      </section>
-      <h1>Model benchmarks</h1>
-      {models.length === 0 ? (
-        <section class="empty">
-          <p>No published results yet.</p>
-        </section>
-      ) : (
-        <>
-          <nav class="tabs" aria-label="Benchmark view">
-            <a href={qs(q, { view: 'coding' })} aria-current={tab === 'coding' ? 'page' : undefined}>Coding</a>
-            <a href={qs(q, { view: 'speed' })} aria-current={tab === 'speed' ? 'page' : undefined}>Speed</a>
-          </nav>
-          <p class="meta">
-            {tab === 'coding' ? CODING_INTRO : 'Local model performance, measured on one machine.'} <a href={tab === 'coding' ? '/methodology#terminal-bench' : '/methodology'}>How it's measured</a>
-          </p>
-
-          {tab === 'coding' ? (
-            coding ? (
-              <CodingBoard board={coding} href={(s) => modelUrl(s.m.slug, s.cfg.slug)} />
-            ) : (
-              <section class="empty">
-                <p>
-                  No coding results published yet. Until then, the{' '}
-                  <a href={qs(q, { view: 'speed' })}>Speed tab</a> has what each model delivers.
-                </p>
-              </section>
-            )
-          ) : (
-            <Speed models={models} q={q} />
-          )}
-        </>
-      )}
-    </Layout>
+    <table class={boards.length > 3 ? 'glance many' : 'glance'} style={`--n:${boards.length}`}>
+      <thead>
+        <tr>
+          <td><b>Green</b> is first, or too close to call. Most green on top.</td>
+          {boards.map((b) => <th scope="col"><a href={`#${b.tier}`}><span>{b.benchmark.kind}</span><small>{unit(b)}</small></a></th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ m, results }) => (
+          <tr>
+            <th scope="row"><a href={modelUrl(m.slug)}>{name(m)}</a></th>
+            {results.map((s, i) => {
+              if (!s) return <td class="none"><span>Not tested</span></td>;
+              const best = boards[i].standings[0].solved;
+              return <td class={s.close ? 'close' : ''}><i style={`--v:${s.solved / best}`}></i><span class={s.solved === best ? 'first' : ''}>{tasksText(s.solved)}</span></td>;
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 };
 
-const COLUMNS: { key: string; label: string; numeric?: boolean; value: (r: ChatRow) => number | string | null | undefined; show: (r: ChatRow) => string }[] = [
-  { key: 'model', label: 'Model', value: (r) => r.m.name, show: (r) => r.m.name },
-  { key: 'engine', label: 'Engine', value: (r) => engineLabel(r.m.engine), show: (r) => engineLabel(r.m.engine) },
-  { key: 'size', label: 'Size', numeric: true, value: (r) => r.m.file_size_bytes, show: (r) => gb(r.m.file_size_bytes) },
-  { key: 'config', label: 'Config', value: (r) => r.cfg.name, show: (r) => r.cfg.name },
-  { key: 'ctx', label: 'Ctx', numeric: true, value: (r) => r.cfg.params.ctx as number, show: (r) => depthLabel(Number(r.cfg.params.ctx ?? 0)) },
-  { key: 'chat', label: 'Chat t/s', numeric: true, value: (r) => r.ch.decode?.value, show: (r) => num(r.ch.decode?.value) },
-  { key: 'ttft', label: 'TTFT ms', numeric: true, value: (r) => r.ch.ttft?.value, show: (r) => num(r.ch.ttft?.value, 0) },
-  { key: 'vram', label: 'VRAM', numeric: true, value: (r) => r.ch.vram?.value, show: (r) => (r.ch.vram ? `${num(r.ch.vram.value / 1024, 1)} GB` : DASH) },
-  { key: 'tokJ', label: 'Tok/J', numeric: true, value: (r) => r.ch.tokJ?.value, show: (r) => num(r.ch.tokJ?.value) },
-];
+const Head = ({ name, unit = '' }: { name: string; unit?: string }) => <th scope="col">{name}<small>{unit}</small></th>;
 
-/** The chat benchmark's numbers, one row per model or per config. */
-const Speed = ({ models, q }: { models: ModelView[]; q: Query }) => {
-  const engines = [...new Set(models.map((m) => m.engine))].sort();
-  const bases = [...new Map(models.map((m) => [m.base.slug, m.base.name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  const matches = (m: ModelView) => (!q.engine || m.engine === q.engine) && (!q.arch || m.base.arch === q.arch) && (!q.base || m.base.slug === q.base);
+/** A number and its bar, the widest column of both tables. */
+const Bar = ({ value, share }: { value: string; share: string }) => <td class="bar"><b>{value}</b><div><i style={share}></i></div></td>;
 
-  const chatCol = COLUMNS.find((col) => col.key === 'chat')!;
-  const sortCol = COLUMNS.find((col) => col.key === q.sort) ?? chatCol;
-  const dir = q.dir === 'asc' ? 1 : q.dir === 'desc' ? -1 : sortCol.numeric ? -1 : 1;
-  const compare = (col: typeof sortCol, d: number, a: ChatRow, b: ChatRow): number => {
-    const va = col.value(a), vb = col.value(b);
-    if (va == null || vb == null) return va == null && vb == null ? 0 : va == null ? 1 : -1;
-    return (typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb))) * d;
-  };
-  const rows = chatRows(models.filter(matches))
-    .filter((r) => q.all || r.cfg === bestConfig(r.m))
-    .sort((a, b) => compare(sortCol, dir, a, b) || compare(chatCol, -1, a, b));
-
-  const rowLabel = (r: ChatRow) => (q.all ? `${r.m.name} · ${r.cfg.name}` : r.m.name);
-  const byChat = rows.filter((r) => r.ch.decode).sort((a, b) => b.ch.decode!.value - a.ch.decode!.value);
-  const chatBar: ChartSpec = {
-    type: 'bar-h', unit: 't/s', xLabel: 'tokens / second',
-    categories: byChat.map((r) => `${rowLabel(r)} · ${engineLabel(r.m.engine)}`), links: byChat.map((r) => modelUrl(r.m.slug, r.cfg.slug)),
-    series: [{ label: 'Chat generation', slot: 1, data: byChat.map((r) => r.ch.decode!.value), stddev: byChat.map((r) => r.ch.decode!.stddev) }],
-  };
-
+const Depth = ({ b }: { b: Board }) => {
+  const { kind, name, item, limit } = b.benchmark;
+  const close = b.standings.filter((s) => s.close), behind = b.standings.filter((s) => !s.close);
+  // Minutes to one decimal say nothing about tries that take seconds.
+  const inMinutes = b.standings.some((s) => s.minutes.total >= 3);
+  const time = (minutes: number) => (inMinutes ? num(minutes, 1) : num(minutes * 60, 0));
+  const timeUnit = inMinutes ? 'min' : 'sec';
+  const row = (s: Standing) => (
+    <tr>
+      <th scope="row"><NameLink s={s} /></th>
+      <Bar value={tasksText(s.solved)} share={width(s.solved, b.tasks)} />
+      <td>{num(s.tps, 0)}</td><td>{time(s.minutes.total)}</td><td>{thousands(s.tokens.total)}</td><td>{num(s.wh, 1)}</td>
+    </tr>
+  );
+  const group = (s: Standing) => { const [where, why] = place(b, s); return <>{where}<small>{why}</small></>; };
   return (
-    <>
-      <form class="filters" method="get">
-        <label>Engine <select name="engine"><option value="">All</option>{engines.map((e) => <option value={e} selected={q.engine === e}>{engineLabel(e)}</option>)}</select></label>
-        <label>Base model <select name="base"><option value="">All</option>{bases.map(([slug, name]) => <option value={slug} selected={q.base === slug}>{name}</option>)}</select></label>
-        <label>Architecture <select name="arch"><option value="">All</option><option value="dense" selected={q.arch === 'dense'}>Dense</option><option value="moe" selected={q.arch === 'moe'}>MoE</option></select></label>
-        <label class="check"><input type="checkbox" name="all" value="1" checked={!!q.all} /> Show every config</label>
-        <input type="hidden" name="view" value="speed" />
-        {q.sort && <input type="hidden" name="sort" value={q.sort} />}
-        {q.dir && <input type="hidden" name="dir" value={q.dir} />}
-        <button type="submit">Apply</button>
-      </form>
-
-      <p class="muted small">
-        {q.all ? 'Every benchmarked config.' : 'One row per model, using its fastest config.'}{' '}
-        Every number comes from the chat benchmark: the same eight real prompts sent through the server's HTTP API, one at a time.
-      </p>
-
-      <div class="table-wrap">
-        <table class="data">
-          <thead>
-            <tr>
-              {COLUMNS.map((col) => {
-                const active = col.key === sortCol.key;
-                const nextDir = active ? (dir === -1 ? 'asc' : 'desc') : col.numeric ? 'desc' : 'asc';
-                return (
-                  <th class={col.numeric ? 'num' : ''} aria-sort={active ? (dir === -1 ? 'descending' : 'ascending') : undefined}>
-                    <a href={qs(q, { sort: col.key, dir: nextDir })}>{col.label}{active ? (dir === -1 ? ' ↓' : ' ↑') : ''}</a>
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr>
-                {COLUMNS.map((col) =>
-                  col.key === 'model' ? (
-                    <td>
-                      <a href={modelUrl(r.m.slug, r.cfg.slug)}>{r.m.name}</a>
-                      {r.cfg.chat?.throttled && <span class="tag">throttled</span>}
-                      <div class="muted small">{r.m.quant} · {r.m.base.arch}</div>
-                    </td>
-                  ) : (
-                    <td class={col.numeric ? 'num' : ''}>{col.show(r)}</td>
-                  ),
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <section class="bench" id={b.tier}>
+      <h2>{kind}</h2>
+      <p class="about">{name}. {b.tasks} {item}s, {b.rounds === 1 ? 'one try' : `${b.rounds} tries`} each, {limit}.</p>
+      <table class="ranking">
+        <colgroup><col class="name" /><col /><col span={4} class="number" /></colgroup>
+        <thead>
+          <tr class="over"><td colspan={3}></td><th colspan={3} scope="colgroup"><span>Per {item}</span></th></tr>
+          <tr><th class="group close">{group(close[0])}</th><th scope="col" class="bar">Score<small>{unit(b)}</small></th><Head name="Speed" unit="tok/s" /><Head name="Time" unit={timeUnit} /><Head name="Tokens" /><Head name="Energy" unit="Wh" /></tr>
+        </thead>
+        <tbody class="close">{close.map(row)}</tbody>
+        {behind.length > 0 && <tbody><tr><th class="group" colspan={6}>{group(behind[0])}</th></tr>{behind.map(row)}</tbody>}
+      </table>
+      <div class="splits">
+        <Splits b={b} title="Time" unit={`${timeUnit} per ${item}`} keys={['model running', 'model waiting']} of={(s) => s.minutes} show={time} />
+        <Splits b={b} title="Tokens" unit={`per ${item}`} keys={['thinking', 'reply']} of={(s) => s.tokens} show={thousands} />
       </div>
+    </section>
+  );
+};
 
-      {byChat.length > 0 && (
-        <Chart id="chart-chat" title="Chat generation speed" subtitle="Decode tokens per second in the chat benchmark, default sampling. Click a bar to open the model." spec={chatBar} height={Math.max(160, byChat.length * 36 + 70)} />
-      )}
-    </>
+/** One row a model: a bar in two parts, then both numbers. */
+const Splits = (props: { b: Board; title: string; unit: string; keys: [string, string]; of: (s: Standing) => Split; show: (n: number) => string }) => {
+  const { b, title, unit, keys, of, show } = props;
+  const most = Math.max(...b.standings.map((s) => of(s).total));
+  return (
+    <figure>
+      <figcaption>{title}<small>{unit}</small><span>{keys.map((key) => <><i></i>{key}</>)}</span></figcaption>
+      {b.standings.map((s) => {
+        const { total, parts } = of(s);
+        return (
+          <div class={s.close ? 'close' : ''}>
+            <span>{s.name}</span>
+            <div>{(parts ?? [total]).map((n) => <i style={width(n, most)}></i>)}</div>
+            {(parts?.map(show) ?? [DASH, DASH]).map((text) => <b>{text}</b>)}
+          </div>
+        );
+      })}
+    </figure>
+  );
+};
+
+const Setup = ({ boards }: { boards: Board[] }) => {
+  const configs = [...Map.groupBy(boards.flatMap((b) => b.standings), (s) => s.cfg).values()];
+  const vram = (of: Standing[]) => {
+    const peak = Math.max(...of.flatMap((s) => s.run.telemetry.map((t) => t.vram_mb)));
+    return peak > 0 ? <Bar value={num(peak / 1024, 1)} share={width(peak, of[0].run.gpu_vram_mb)} /> : <Bar value={DASH} share="" />;
+  };
+  const row = (of: Standing[]) => {
+    const [s] = of, { params_b, active_params_b } = s.m.base;
+    return (
+      <tr>
+        <th scope="row"><NameLink s={s} /></th>
+        {vram(of)}
+        <td>{s.m.quant}</td><td>{params_b ? `${params_b}B` : DASH}{active_params_b && ` (${active_params_b}B)`}</td><td>{s.cfg.name}</td>
+      </tr>
+    );
+  };
+  const engines = [...Map.groupBy(configs, ([s]) => s.m.engine)];
+  const label = (engine: string) => (engine === 'vllm' ? 'vLLM, reserves VRAM up front' : engineLabel(engine));
+  return (
+    <section class="bench" id="setup">
+      <h2>Setup</h2>
+      <table class="ranking">
+        <colgroup><col class="name" /><col /><col class="number" /><col class="params" /><col class="settings" /></colgroup>
+        <thead>
+          <tr><th class="group">{label(engines[0][0])}</th><th scope="col" class="bar">VRAM<small>GB, of {Math.round(configs[0][0].run.gpu_vram_mb / 1024)}</small></th><Head name="Quant" /><Head name="Parameters" unit="(active)" /><Head name="Settings" /></tr>
+        </thead>
+        {engines.map(([engine, of], i) => <tbody>{i > 0 && <tr><th class="group" colspan={5}>{label(engine)}</th></tr>}{of.map(row)}</tbody>)}
+      </table>
+      <h3>Launch commands</h3>
+      {configs.map(([{ name, cfg, run }]) => (
+        <details>
+          <summary>{name}</summary>
+          <code>{cfg.launch_command}</code>
+          {run.launcher_repo && run.launcher_commit && (
+            <a href={`https://github.com/${run.launcher_repo}/tree/${run.launcher_commit}`}>{run.launcher_repo} at {run.launcher_commit.slice(0, 7)}</a>
+          )}
+        </details>
+      ))}
+    </section>
   );
 };

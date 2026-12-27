@@ -1,6 +1,6 @@
 import { BENCHMARKS } from './benchmarks.ts';
 
-export const DASH = '—';
+export const DASH = '–';
 
 export function num(v: number | null | undefined, digits?: number): string {
   if (v == null || Number.isNaN(v)) return DASH;

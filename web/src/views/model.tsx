@@ -106,9 +106,9 @@ const Result = ({ cfg, b }: { cfg: ConfigView; b: Board }) => {
   return (
     <>
       <section class="tiles">
-        <Tile label={`${item[0].toUpperCase()}${item.slice(1)}s solved`} value={tasksText(s.solved)} unit={`of ${b.tasks.length}`} note={`likely range ${tasksText(range.lo)} to ${tasksText(range.hi)}`} />
+        <Tile label={`${item[0].toUpperCase()}${item.slice(1)}s solved`} value={tasksText(s.solved)} unit={`of ${b.tasks}`} note={`likely range ${tasksText(range.lo)} to ${tasksText(range.hi)}`} />
         {b.standings.length > 1 && <Tile label={`Among ${b.standings.length} models`} value={where} note={why} />}
-        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${b.tasks.length * b.rounds} tries`} note="solved anyway if the tests pass" />
+        <Tile label="Out of time" value={String(s.timeouts)} unit={`of ${b.tasks * b.rounds} tries`} note="solved anyway if the tests pass" />
         <Tile label={`Time per ${item}`} value={num(s.minutes.total, 1)} unit="min" />
         <Tile label="Generation while working" value={num(s.tps, 0)} unit="t/s" note="includes reading prompts" />
       </section>

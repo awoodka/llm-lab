@@ -3,8 +3,6 @@ import { BENCHMARKS, type Benchmark } from './benchmarks.ts';
 import type { Attempt, ConfigView, ModelView, Run } from './queries.ts';
 import { beats } from './scoring.ts';
 
-export type Task = { id: string; category: string; difficulty: string };
-
 /** The average of all tries, and the two parts it is made of, or null when a try didn't record them. */
 export type Split = { total: number; parts: [number, number] | null };
 
@@ -29,21 +27,16 @@ export type Standing = {
   tokens: Split;
   /** GPU energy of an average try. */
   wh: number | null;
-  /** The attempts at each task, in round order. */
-  byTask: Map<string, Attempt[]>;
 };
 
 export type Board = {
   tier: string;
   benchmark: Benchmark;
   rounds: number;
-  tasks: Task[];
+  /** How many tasks count. */
+  tasks: number;
   /** Best score first. */
   standings: Standing[];
-  /** Tasks every model solved in every round, tasks no model solved, and the rest, where the models differ. */
-  solvedByAll: Task[];
-  solvedByNone: Task[];
-  split: Task[];
 };
 
 type Tested = Pick<Standing, 'm' | 'cfg' | 'name'>;
@@ -67,21 +60,15 @@ function board(tier: string, benchmark: Benchmark, tested: Tested[]): Board | nu
   const entries = runs
     .filter(({ run }) => run.evals[0]?.subset_id === newest.evals[0]?.subset_id)
     .map((x) => ({ ...x, byTask: Map.groupBy(x.run.attempts, (a) => a.task) }));
-  const tasks = [...Map.groupBy(newest.attempts, (a) => a.task).values()]
-    .map(([{ task, category, difficulty }]) => ({ id: task, category, difficulty }))
-    .filter((t) => entries.every((e) => e.byTask.get(t.id)?.length === rounds));
+  const tasks = [...new Set(newest.attempts.map((a) => a.task))].filter((t) => entries.every((e) => e.byTask.get(t)?.length === rounds));
   if (tasks.length === 0) return null;
 
-  const scored = entries.map((e) => {
-    const tries = tasks.map((t) => e.byTask.get(t.id)!);
-    return { ...e, shares: tries.map((of) => solvedIn(of) / rounds), solved: solvedIn(tries.flat()) / rounds, ...averages(tries.flat()) };
+  const scored = entries.map(({ byTask, ...x }) => {
+    const tries = tasks.map((t) => byTask.get(t)!);
+    return { ...x, shares: tries.map((of) => solvedIn(of) / rounds), solved: solvedIn(tries.flat()) / rounds, ...averages(tries.flat()) };
   }).sort((a, b) => b.solved - a.solved);
   const beaten = scored.find((s) => beats(scored[0].shares, s.shares, scored.length));
-  const standings = scored.map((s) => ({ ...s, close: !beaten || s.solved > beaten.solved }));
-
-  const everyone = (share: number) => tasks.filter((_, i) => standings.every((s) => s.shares[i] === share));
-  const solvedByAll = everyone(1), solvedByNone = everyone(0);
-  return { tier, benchmark, rounds, tasks, standings, solvedByAll, solvedByNone, split: tasks.filter((t) => !solvedByAll.includes(t) && !solvedByNone.includes(t)) };
+  return { tier, benchmark, rounds, tasks: tasks.length, standings: scored.map((s) => ({ ...s, close: !beaten || s.solved > beaten.solved })) };
 }
 
 /** Where a model stands among the others, and why. */
@@ -95,7 +82,7 @@ export function place(b: Board, s: Standing): [place: string, why: string] {
 export function verdict(b: Board): string {
   const [top] = b.standings;
   const names = b.standings.filter((s) => s.close).map((s) => s.name);
-  const most = `${tasksText(top.solved)} of ${b.tasks.length} ${b.benchmark.item}s`;
+  const most = `${tasksText(top.solved)} of ${b.tasks} ${b.benchmark.item}s`;
   if (b.standings.length === 1) return `${top.name} solves ${most}.`;
   if (names.length === 1) return `${top.name} comes first, solving ${most}.`;
   const who = names.length === b.standings.length && names.length > 2 ? `All ${names.length} models` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;

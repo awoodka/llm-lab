@@ -26,7 +26,7 @@ export type ChartSpec = {
 export type Tab = 'home' | 'benchmarks';
 
 const DEFAULT_DESCRIPTION =
-  'Open-weight language models on a single RTX 3090, ranked by the coding tasks they solve, with chat generation speed, VRAM and tokens per joule measured separately.';
+  'Open-weight language models on a single RTX 3090: how many tasks each one solves, and the time, energy and VRAM it takes.';
 
 /** Page shell: header nav, Open Graph tags, and the chart scripts only on pages that draw charts. */
 export const Layout = (props: {

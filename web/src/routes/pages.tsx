@@ -33,8 +33,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
     return lead ? c.json({ decode_tok_s: lead.metric.value }) : c.notFound();
   });
 
-  app.get('/benchmarks', async (c) =>
-    c.html(<BenchmarksPage models={getModels(db)} q={c.req.query()} view={await hosting()} hardware={getHardware(db)} />));
+  app.get('/benchmarks', (c) => c.html(<BenchmarksPage boards={boards(getModels(db))} />));
 
   app.get('/methodology', (c) =>
     c.html(
