@@ -16,7 +16,7 @@ import { ingest } from '../src/routes/api.ts';
 import { MODEL, TOKEN, assertNoLeaks, bundle, codingBundle, probe } from './fixtures.ts';
 
 /** A question as the model's server gets it, and the ways to answer it. */
-type Asked = { body: any; say: (delta: object) => void; finish: () => void; drop: () => void; fail: () => void; refuse: (status: number, message: string) => void; hungUp: Promise<unknown> };
+type Asked = { body: any; say: (delta: object) => void; finish: (reason?: string) => void; drop: () => void; fail: () => void; refuse: (status: number, message: string) => void; hungUp: Promise<unknown> };
 
 const asked: Asked[] = [];
 /** Stands in for the model's server and for the public site. */
@@ -30,8 +30,8 @@ const upstream = createServer(async (req, res) => {
   asked.push({
     body: JSON.parse(body),
     say: (delta) => send({ choices: [{ delta, finish_reason: null }] }),
-    finish: () => {
-      send({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+    finish: (reason = 'stop') => {
+      send({ choices: [{ delta: {}, finish_reason: reason }] });
       send({ choices: [], usage: { completion_tokens: 21 } });
       send('[DONE]');
       res.end();
@@ -215,6 +215,12 @@ test('a chat that no longer fits the model says so', async () => {
   const [{ id }, model] = await chat.ask('/chats', { text: 'A very long book' });
   model.refuse(400, "This model's maximum context length is 65536 tokens.");
   assert.equal((await chat.ended(id)).end, 'full');
+
+  const [again, writing] = await chat.ask('/chats', { text: 'Another long book' });
+  writing.say({ content: 'Once upon a' });
+  writing.finish('length');
+  const cut = await chat.ended(again.id);
+  assert.deepEqual([cut.text, cut.end], ['Once upon a', 'full'], 'also when the room runs out in the middle of an answer');
 });
 
 test('one answer at a time in a chat', async () => {

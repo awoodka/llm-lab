@@ -49,7 +49,7 @@ export async function ask(url: string, messages: Message[], answer: Answer, stop
     }
     for await (const data of events(res.body!)) {
       if (data === '[DONE]') {
-        answer.end = 'done';
+        if (answer.end === 'lost') answer.end = 'done';
         break;
       }
       const { choices, usage, error } = JSON.parse(data);
@@ -59,7 +59,8 @@ export async function ask(url: string, messages: Message[], answer: Answer, stop
       const thinking = delta?.reasoning_content ?? delta?.reasoning;
       if (thinking) take('thinking', thinking);
       if (delta?.content) take('text', delta.content);
-      if (finish_reason) answer.end = 'done';
+      // Only the model's context limits an answer, so running out of length means the chat is full.
+      if (finish_reason) answer.end = finish_reason === 'length' ? 'full' : 'done';
       if (usage) answer.tokens = usage.completion_tokens;
     }
   } catch (err) {
