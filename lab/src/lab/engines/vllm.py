@@ -8,7 +8,7 @@ Any other config (ServeParams) is a plain `vllm serve` from the same checkout's 
 flag rendered by the lab and LoRA adapters served beside the base under their own ids.
 
 The launcher binds 0.0.0.0 unless HOST is set, and reads `api_key.txt` if it exists; the lab always sets HOST
-and refuses a checkout with a key file, since neither the lab nor Open WebUI would send the key.
+and refuses a checkout with a key file, since neither the lab nor the chat would send the key.
 """
 
 import hashlib

@@ -119,9 +119,9 @@ inode=$(stat -c %i "$F")
 echo "backup: $backup"
 
 http_code() { local code; code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || true); echo "${code:-000}"; }
-# HTTP status Caddy returns for Host $1, asked from inside its own container.
+# HTTP status Caddy returns for Host $1, with the header $2 if there is one, asked from inside its own container.
 inside() {
-  docker exec "$C" wget -q -S -O /dev/null --header "Host: $1" http://127.0.0.1/ 2>&1 \
+  docker exec "$C" wget -q -S -O /dev/null --header "Host: $1" ${2:+--header "$2"} http://127.0.0.1/ 2>&1 \
     | grep -oE 'HTTP/1\.[01] [0-9]{3}' | tail -1 | cut -d' ' -f2 || true
 }
 wait_healthy() {
@@ -156,8 +156,9 @@ for url in "${other_sites[@]}"; do
 done
 [ "$(inside "$SITE_HOST")" = 200 ] || problems+=("$SITE_HOST did not answer 200 inside Caddy")
 [ "$(inside "$CHAT_HOST")" = 403 ] || problems+=("$CHAT_HOST without an Access header did not answer 403 inside Caddy")
+[ "$(inside "$CHAT_HOST" 'Cf-Access-Jwt-Assertion: check')" = 200 ] || problems+=("$CHAT_HOST with an Access header did not answer 200 inside Caddy")
 if [ ${#problems[@]} -gt 0 ]; then
   printf 'FAIL: %s\n' "${problems[@]}"
   restore
 fi
-echo "Caddy updated: ${#other_sites[@]} other site(s) OK, $SITE_HOST serves the site, $CHAT_HOST refuses requests without an Access header"
+echo "Caddy updated: ${#other_sites[@]} other site(s) OK, $SITE_HOST serves the site, $CHAT_HOST serves the chat and refuses requests without an Access header"
