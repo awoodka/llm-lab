@@ -78,6 +78,44 @@ The chat is [Open WebUI](https://github.com/open-webui/open-webui) with no login
 gate, Caddy refuses requests without Access's header, and `check-public.sh` cuts Open WebUI off from Caddy if the chat
 ever stops redirecting to Access. The tailnet is plumbing only; nothing public points into it.
 
+## The chat page
+
+`web/src/chat/` is a chat page of our own, meant to replace Open WebUI. **It is not deployed yet: Open WebUI still serves
+the chat.** The page is the same whatever model is hosted, so changing the model needs no work on it.
+
+```
+browser → chat server → the hosted model's server   OpenAI-compatible: vLLM or llama.cpp
+              ├─ chat.db                            every chat, in a file of its own
+              └→ the site's /hosting.json           what is running, or why the chat is off
+```
+
+It is a second small server from the same code and image as the site. As a process of its own it can be cut off without
+touching the site, and the public site never holds a chat.
+
+- **The server writes the answers, not the browser.** An answer goes on when the phone locks or the tab closes, and coming
+  back shows it, finished or not. A restart in the middle loses that answer but not the question.
+- **The model's own launch settings decide.** The server sends the conversation without its old thinking, and no
+  sampling settings or token limit.
+- **It has no login.** Whoever reaches it can read every chat, so it belongs behind Cloudflare Access. It refuses changes
+  that don't come from its own page, and what the model writes never becomes live HTML.
+
+| Setting | Default | |
+|---|---|---|
+| `MODEL_URL` | none, required | the model's server, ending in `/v1` |
+| `SITE_URL` | `http://127.0.0.1:3000` | the site, as this server reaches it. If it can't, the chat still works |
+| `PUBLIC_ORIGIN` | empty | the site's public address, for the links to it |
+| `DB_PATH` | `data/chat.db` | |
+| `HOST`, `PORT` | `127.0.0.1`, `3200` | |
+
+To run it, with any OpenAI-compatible server as the model:
+```sh
+cd web
+MODEL_URL=http://127.0.0.1:8080/v1 PUBLIC_ORIGIN=http://127.0.0.1:3000 npm run dev:chat    # http://127.0.0.1:3200
+INGEST_TOKEN=devtoken npm run dev                                                          # the site, in another terminal
+```
+Use `127.0.0.1` or `localhost` in the browser, or HTTPS. Over plain HTTP to any other address a browser doesn't say where
+a request comes from, and the server refuses it.
+
 ## Engines
 
 A config says how its model is started, in one of three ways:

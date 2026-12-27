@@ -17,6 +17,8 @@ This repository includes material from other projects:
 Used but not included here: these are fetched at build or run time, pinned, each under its own terms.
 
 - Open WebUI (ghcr.io/open-webui/open-webui, Open WebUI License), run unmodified as the chat front end.
+- markdown-it (https://github.com/markdown-it/markdown-it, MIT License), served unmodified from its npm package to the
+  chat page.
 - The engines and models the lab benchmarks: vLLM through syv-ai/qwen38-27b-rtx3090 and other pinned checkouts,
   llama.cpp through NevermindNilas/glimmer-turbo, and model weights from Hugging Face.
 - Terminal-Bench 2.1's tasks and their container images, and Harbor, which runs them.
