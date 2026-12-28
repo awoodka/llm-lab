@@ -250,10 +250,11 @@
     if (open?.live && !source) readChat();
   }, 20_000);
 
-  document.body.classList.toggle('talking', location.pathname !== '/');
+  document.body.classList.toggle('talking', !!here());
   box.value = sessionStorage.draft ?? '';
   size();
   refresh();
+  fetch('/', { cache: 'reload' }).catch(() => {}); // replaces the page that Open WebUI left in the browser
   // A font that arrives late moves the end.
   document.fonts.ready.then(() => follow(() => {}, true));
 })();

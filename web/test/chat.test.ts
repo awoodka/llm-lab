@@ -317,6 +317,13 @@ test('the page is called Woodchat for every chat and model, says nothing private
   }
 });
 
+test('a browser that still holds the page Open WebUI had here gets to the chat', async () => {
+  const { app } = chatOn(), page = await (await app.request('/')).text();
+  assert.equal(await (await app.request('/new')).text(), page, "the site's link, an address Open WebUI never had");
+  assert.deepEqual(await (await app.request('/_app/version.json')).json(), { version: 'woodchat' }, 'the old page learns that it is old');
+  assert.equal((await app.request('/error')).headers.get('location'), '/new', 'and loads this address');
+});
+
 test('the chat stays open when the site cannot be reached', async () => {
   const says = async (siteUrl: string) => (await createChatApp(openChats(':memory:'), { modelUrl: `${url}/v1`, siteUrl }).request('/hosting')).json();
   assert.deepEqual(await says(url), { ready: true, text: 'Model A' });

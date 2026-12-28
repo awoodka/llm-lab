@@ -83,7 +83,11 @@ export function createChatApp(db: Db, { modelUrl, siteUrl }: { modelUrl: string;
   app.use(bodyLimit({ maxSize: 2 * 1024 * 1024 }));
   staticRoutes(app);
 
-  for (const path of ['/', '/c/:id']) app.get(path, (c) => c.html(ChatPage()));
+  for (const path of ['/', '/new', '/c/:id']) app.get(path, (c) => c.html(ChatPage()));
+  // Open WebUI was here before, and a browser can open its saved page for days without asking. That page goes to /error
+  // without its server, and loads it afresh if there is a new version. The site links to /new, which has no saved page.
+  app.get('/_app/version.json', (c) => c.json({ version: 'woodchat' }));
+  app.get('/error', (c) => c.redirect('/new'));
   app.get('/hosting', async (c) => c.json(await hosting()));
   app.get('/chats', (c) => c.json(getChats(db)));
   app.get('/chats/:id', (c) => show(c, chatOf(c)));
