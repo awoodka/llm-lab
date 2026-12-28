@@ -44,7 +44,7 @@ services:
       API_PORT: "3100"
       DB_PATH: /data/lab.db
       PUBLIC_ORIGIN: https://${SITE_HOST:?missing from .env}
-      CHAT_URL: https://${CHAT_HOST:?missing from .env}
+      CHAT_URL: https://${CHAT_HOST:?missing from .env}/new
       MODEL_HEALTH_URL: https://${AI_HOST:?missing from .env}:8443/health   # live chat status on the homepage
       INGEST_TOKEN: ${INGEST_TOKEN:?missing from .env}
     volumes:
