@@ -4,7 +4,7 @@ Benchmark local LLMs on one GPU, score how well they code, and publish the resul
 site. It runs **[Local Inference](https://localinference.alexwoodka.com)**: one RTX 3090 at its stock 350 W, that also
 hosts a private chat, with every setting behind every number on the page.
 
-- `lab/`: a Python CLI (`lab`) for the GPU host. It keeps the model and config catalog, runs the coding benchmark and
+- `lab/`: a Python CLI (`lab`) for the GPU host. It keeps the model and config catalog, runs the benchmarks and
   the speed test, owns the GPU lock and the hosted chat model, and publishes runs.
 - `web/`: the site, Node/TypeScript (Hono + SQLite), for a separate web host, with its deploy scripts in
   `web/deploy/`. It has two listeners: public pages, and a publishing API that only the tailnet can reach.
@@ -26,7 +26,7 @@ uv run lab config show qwen3.8-27b-w4a16-autoround-fast/32k --cmd
 # tinker interactively (pauses the hosted model; Ctrl-C resumes it)
 uv run lab serve qwen3.8-27b-w4a16-autoround-fast/32k --host 0.0.0.0
 
-# measure chat speed → inspect → publish (the coding benchmark has its own section below)
+# measure chat speed → inspect → publish (the other benchmarks have their own sections below)
 uv run lab bench qwen3.8-27b-w4a16-autoround-fast/32k
 uv run lab runs ls --unpublished
 uv run lab publish <run-dir-name-or-id>
@@ -220,7 +220,7 @@ can't take this test.
 
 ## The coding benchmark
 
-The one quality benchmark is **[Terminal-Bench](https://www.tbench.ai) 2.1**. A model gets a Linux container, a terminal
+**[Terminal-Bench](https://www.tbench.ai) 2.1**. A model gets a Linux container, a terminal
 and a job to do, and the task's own tests decide whether it is solved. The site's
 [methodology page](https://localinference.alexwoodka.com/methodology) explains the tasks, the rules
 and when a lead counts.
@@ -249,6 +249,33 @@ uv run lab publish <run> <run>
 
 The host needs Docker, [Harbor](https://github.com/harbor-framework/harbor) in `~/tbench/harbor-venv`, and a checkout of
 the tasks in `~/tbench`. `harbor.py` has the paths and versions.
+
+## The reasoning benchmark
+
+Epoch AI's **[Chess Puzzles](https://epoch.ai/benchmarks/chess-puzzles)**: 100 positions with one best move each, graded
+by Epoch's own code. It runs in the same kind of queue as the coding benchmark, with the same rules for crashes.
+
+```sh
+git clone https://github.com/epoch-research/chess-puzzles-mirror ~/evals/chess-puzzles
+cd ~/evals/chess-puzzles && git checkout 32a4269348e7bca5515753b4ceaaf2363cbc2ef7 && uv sync --frozen --no-dev
+lab/scripts/install-queue.sh evals <commit>  # from the repository, first and again after the lab changes
+cd lab
+uv run lab evals plan chess-puzzles <name> <model>/<config> <model>/<config>
+sudo systemctl start lab-evals
+uv run lab evals status                      # then report, finish and publish as above
+```
+
+- **The puzzles stay out of this repository,** which has no license to copy them. The queue checks that the checkout is at
+  the pinned commit, and that the grader passes every known answer and no wrong one, before each model.
+- **A puzzle gets 48,000 tokens, over all replies.** Then the proxy lets one last request through, with 16,000 tokens and
+  little thinking, that has to name a move. Together they just fit a 65,536-token context, so nothing is summarised.
+- **The first 10 puzzles of each model are a trial, and they count.** The queue ends there and gives chat back if a model
+  can't be cut off and then name a move, if a puzzle has no result, if over half of a model's puzzles ran into the limit,
+  or if the whole run would take over 48 hours. `lab evals run --reopen` accepts the trial as it is and goes on.
+- **`lab evals` and `lab tbench` are two queues.** Each has its own plans (`state/evals`, `state/tbench`), service and
+  installed copy. They share the GPU lock, so one waits for the other.
+
+A benchmark is a module that has the names in `lab/src/lab/evals/benches.py`.
 
 The site's benchmarks are a list in `web/src/benchmarks.ts`. To add one whose runs carry graded attempts, add an entry
 under the tier of its runs. The page then shows it, and with two or more it opens with a table of every model on every

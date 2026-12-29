@@ -138,7 +138,7 @@ test('a new benchmark needs one entry: its runs are taken, and every page shows 
   const onWriting = [codingBundle('a', upTo(20)), codingBundle('b', upTo(38)), codingBundle('c', upTo(36))].map(writing);
   assert.equal(await publish(onWriting[0]), 400, 'an unknown benchmark is refused');
 
-  BENCHMARKS.set('writing', { kind: 'Writing', name: 'Prose 1.0', item: 'prompt', limit: 'no tools' });
+  BENCHMARKS.set('writing', { kind: 'Writing', name: 'Prose 1.0', item: 'prompt', limit: 'no tools', runsOut: { of: 'time', then: '' } });
   t.after(() => BENCHMARKS.delete('writing'));
   for (const b of onWriting) assert.equal(await publish(b), 200);
 
@@ -149,6 +149,17 @@ test('a new benchmark needs one entry: its runs are taken, and every page shows 
   assert.match(words(html), /Writing Prose 1\.0\. 40 prompts, 2 tries each, no tools\./);
   assert.match(words(await page('/m/model-c')), /Coding Not tested\. Writing Prompts solved 36 of 40/);
   assert.match(words(await page(`/runs/${onWriting[2].run.id}`)), /Kind Prose 1\.0/);
+});
+
+test('chess puzzles run out of tokens, and stand beside scores that others published', async () => {
+  const chess = (b: Bundle): Bundle => ({ ...b, bundle_sha: `${b.bundle_sha}-chess`, run: { ...b.run, id: b.run.id.replace(/^0/, '2'), tier: 'chess-puzzles' } });
+  const { page } = site(chess(codingBundle('a', upTo(30))), chess(codingBundle('b', upTo(8))));
+  const html = words((await page('/benchmarks')).html);
+  assert.match(html, /Reasoning Chess Puzzles\. 40 puzzles, 2 tries each, 48,000 token limit\./);
+  assert.match(html, /Scores published by Epoch AI The same puzzles, but with up to 1,000,000 tokens each\. Not measured here, so only a rough comparison\./);
+  assert.match(html, /Claude Opus 5\.6 80%/);
+  assert.match(words((await page('/m/model-a')).html), /Out of tokens 20 of 80 tries then it had to name a move/);
+  assert.match(words((await page('/runs/20000001-1111-4222-8333-444444444444')).html), /ran out of tokens/);
 });
 
 test('the homepage maps every model, and each dot opens its model', async () => {

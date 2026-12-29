@@ -1,3 +1,4 @@
+import type { Published } from '../benchmarks.ts';
 import { peakVram, place, tasksText, type Board, type Split, type Standing } from '../board.ts';
 import { DASH, engineLabel, modelUrl, num } from '../format.ts';
 import type { ModelView } from '../queries.ts';
@@ -61,7 +62,7 @@ const Head = ({ name, unit = '' }: { name: string; unit?: string }) => <th scope
 const Bar = ({ value, share }: { value: string; share: string }) => <td class="bar"><b>{value}</b><div><i style={share}></i></div></td>;
 
 const Depth = ({ b }: { b: Board }) => {
-  const { kind, name, item, limit } = b.benchmark;
+  const { kind, name, item, limit, published } = b.benchmark;
   const close = b.standings.filter((s) => s.close), behind = b.standings.filter((s) => !s.close);
   // Minutes to one decimal say nothing about tries that take seconds.
   const inMinutes = b.standings.some((s) => s.minutes.total >= 3);
@@ -92,9 +93,22 @@ const Depth = ({ b }: { b: Board }) => {
         <Splits b={b} title="Time" unit={`${timeUnit} per ${item}`} keys={['model running', 'model waiting']} of={(s) => s.minutes} show={time} />
         <Splits b={b} title="Tokens" unit={`per ${item}`} keys={['thinking', 'reply']} of={(s) => s.tokens} show={thousands} />
       </div>
+      {published && <Elsewhere p={published} item={item} />}
     </section>
   );
 };
+
+/** What others measured, for a sense of scale. */
+const Elsewhere = ({ p, item }: { p: Published; item: string }) => (
+  <details class="elsewhere">
+    <summary>Scores published by {p.by}</summary>
+    <p class="about">{p.differs}. Not measured here, so only a rough comparison. <a href={p.url}>Source</a>, read on {p.on}.</p>
+    <table class="data">
+      <thead><tr><th scope="col">Model</th><th scope="col" class="num">{item[0].toUpperCase()}{item.slice(1)}s solved</th></tr></thead>
+      <tbody>{p.scores.map(([model, percent]) => <tr><td>{model}</td><td class="num">{percent}%</td></tr>)}</tbody>
+    </table>
+  </details>
+);
 
 /** One row a model: a bar in two parts, then both numbers. */
 const Splits = (props: { b: Board; title: string; unit: string; keys: [string, string]; of: (s: Standing) => Split; show: (n: number) => string }) => {

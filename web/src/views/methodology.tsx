@@ -4,7 +4,7 @@ import type { Hardware } from '../queries.ts';
 /**
  * "How it's measured". Keep in step with the lab code: lab/src/lab/bench/http_chat.py (chat benchmark),
  * lab/src/lab/telemetry.py (sampling, throttle bits), lab/src/lab/gpu/hosted.py (clean start),
- * lab/src/lab/catalog.py (config hash), lab/src/lab/evals (coding tasks), web/src/scoring.ts (which leads are clear).
+ * lab/src/lab/catalog.py (config hash), lab/src/lab/evals (coding tasks, chess puzzles), web/src/scoring.ts (which leads are clear).
  */
 export const Methodology = (props: Hardware) => (
   <article class="prose">
@@ -64,6 +64,27 @@ export const Methodology = (props: Hardware) => (
       </li>
     </ul>
 
+    <h2 id="chess-puzzles">Reasoning: Chess Puzzles</h2>
+    <p>
+      <a href="https://epoch.ai/benchmarks/chess-puzzles">Chess Puzzles</a>, by Epoch AI, shows a model a chess position as a
+      line of text. The model has to find the one best move, with no chess program and no board to look at.
+    </p>
+    <ul>
+      <li><strong>All 100 puzzles, one try each,</strong> through Epoch's own code. A move counts only if it is the puzzle's solution. No AI judges anything.</li>
+      <li>
+        <strong>48,000 tokens for a puzzle,</strong> thinking included. A model that has used them up must name its move
+        at once. Epoch allows 1,000,000, which would take weeks on this card. The limit is what fits the smallest context
+        window of the three models, so that all of them get the same.
+      </li>
+      <li><strong>Thinking at the highest setting,</strong> as for coding, except for that last forced move.</li>
+      <li>A wrong move, an impossible one or none at all is the model's own result. If the model's server crashed, the puzzle runs again.</li>
+      <li>
+        <strong>Published scores are from Epoch AI.</strong> They are there for scale, and are not ranked with the ones
+        measured here, because of the different limit.
+      </li>
+    </ul>
+
+    <h2>What the numbers mean</h2>
     <h3>Which leads count</h3>
     <ul>
       <li>Tasks solved is the average over the rounds, so a task solved in one round of two counts as a half.</li>
@@ -76,7 +97,7 @@ export const Methodology = (props: Hardware) => (
         Models are listed by score. The first one that the leader clearly beats is behind, and so is every model with the same
         score or a lower one. The ones above it are too close to call.
       </li>
-      <li>This test, at 95% for three models, was fixed before the first run.</li>
+      <li>This test, at 95% for three models, was fixed before the first coding run.</li>
       <li>The likely range on a model's page is the 95% interval of the same redraw for one model. Two ranges can overlap even when one model is clearly better, since both models face the same tasks.</li>
     </ul>
 
@@ -98,10 +119,10 @@ export const Methodology = (props: Hardware) => (
       <li>Don't compare these numbers with public Terminal-Bench leaderboards. The tasks, time limits and hardware differ.</li>
       <li>Each result is for one compressed version of a model, on one server and one card, and not for the model in general.</li>
       <li>
-        The tasks need the internet. An outage before a task or during grading is noticed and waited out. One while a model
+        The coding tasks need the internet. An outage before a task or during grading is noticed and waited out. One while a model
         is working is not, and could cost it that task.
       </li>
-      <li>The tasks are public, so newer models may have seen them in training.</li>
+      <li>The tasks and puzzles are public, so newer models may have seen them in training.</li>
     </ul>
 
     <h2 id="chat-benchmark">Chat benchmark</h2>
@@ -155,7 +176,7 @@ export const Methodology = (props: Hardware) => (
       serving scripts pinned to one commit.
     </p>
     <p>
-      A coding run never chooses how a model samples. Those fields are stripped from every request, so what runs is what
+      A benchmark run never chooses how a model samples. Those fields are stripped from every request, so what runs is what
       the config was launched with, and each run records it.
     </p>
     <p>Configs are hash-locked: changing any setting creates a new config instead of quietly rewriting published results.</p>
@@ -207,7 +228,7 @@ export const Methodology = (props: Hardware) => (
     <p>
       A run is flagged as throttled if the GPU reports hardware slowdown, thermal slowdown or a hardware power brake at any
       point. Running into the card's configured power limit is expected and doesn't count. Throttled runs stay visible and
-      say so. A throttled chat benchmark never feeds the headline numbers. A coding run lasts for hours and can touch the
+      say so. A throttled chat benchmark never feeds the headline numbers. A benchmark run lasts for hours and can touch the
       thermal limit for a moment, so it still counts, and its page says how much of the run was affected.
     </p>
 
@@ -222,7 +243,7 @@ export const Methodology = (props: Hardware) => (
     <ul>
       <li>They describe this one machine, not every RTX 3090.</li>
       <li>Speed runs measure one request at a time with eight real prompts. That is not multi-user serving throughput.</li>
-      <li>Every coding run uses one sampling setup, its maker's own. Another setting might score differently.</li>
+      <li>Every benchmark run uses one sampling setup, its maker's own. Another setting might score differently.</li>
       <li>Models may have seen LiveBench v1's 2024 questions during training, which would flatter them.</li>
       <li>Output quality (perplexity, KL divergence) isn't measured yet.</li>
     </ul>

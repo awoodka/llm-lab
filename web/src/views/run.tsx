@@ -1,3 +1,4 @@
+import { BENCHMARKS } from '../benchmarks.ts';
 import { DASH, date, depthLabel, methodLabel, modelUrl, num, runKind } from '../format.ts';
 import type { Attempt, EvalRow, MetricRow, Run } from '../queries.ts';
 import { Chart, Layout, telemetryChart } from './layout.tsx';
@@ -51,44 +52,47 @@ export const RunPage = ({ run }: { run: Run }) => (
 const percent = (share: number) => `${num(share * 100, 0)}%`;
 const sentence = (slug: string) => slug[0].toUpperCase() + slug.slice(1).replaceAll('-', ' ');
 
-function outcome(a: Attempt): string {
+function outcome(a: Attempt, limit: string): string {
   if (a.passed) return 'solved';
-  if (a.timed_out) return 'ran out of time';
+  if (a.timed_out) return `ran out of ${limit}`;
   return 'not solved';
 }
 
-const AttemptsTable = ({ run }: { run: Run }) => (
-  <div class="table-wrap">
-    <table class="data">
-      <thead>
-        <tr>
-          <th>Task</th><th class="num">Round</th><th>Result</th><th class="num">Minutes</th><th class="num">Turns</th>
-          <th class="num">Tokens read</th><th class="num">Cached</th><th class="num">Tokens written</th><th class="num">Thinking</th><th class="num">GPU Wh</th>
-        </tr>
-      </thead>
-      <tbody>
-        {[...run.attempts].sort((a, b) => a.task.localeCompare(b.task) || a.round - b.round).map((a) => (
+const AttemptsTable = ({ run }: { run: Run }) => {
+  const { item, runsOut: { of: limit } } = BENCHMARKS.get(run.tier!)!;
+  return (
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
           <tr>
-            <td>{a.task}<div class="muted small">{sentence(a.category)}</div></td>
-            <td class="num">{a.round}</td>
-            <td>
-              <span class={a.passed ? 'try pass' : 'try fail'} aria-hidden="true">{a.passed ? '✓' : '✗'}</span> {outcome(a)}
-              {a.passed && a.timed_out && <span class="muted small"> · used all its time</span>}
-              {a.error && <span class="muted small"> · {a.error}</span>}
-            </td>
-            <td class="num">{num(a.work_s / 60, 1)}</td>
-            <td class="num">{a.turns ?? DASH}</td>
-            <td class="num">{num(a.prompt_tokens, 0)}</td>
-            <td class="num">{a.cached_tokens != null && a.prompt_tokens ? percent(a.cached_tokens / a.prompt_tokens) : DASH}</td>
-            <td class="num">{num(a.completion_tokens, 0)}</td>
-            <td class="num">{a.reasoning_tokens != null && a.completion_tokens ? percent(a.reasoning_tokens / a.completion_tokens) : DASH}</td>
-            <td class="num">{a.gpu_j != null ? num(a.gpu_j / 3600, 1) : DASH}</td>
+            <th>{sentence(item)}</th><th class="num">Round</th><th>Result</th><th class="num">Minutes</th><th class="num">Turns</th>
+            <th class="num">Tokens read</th><th class="num">Cached</th><th class="num">Tokens written</th><th class="num">Thinking</th><th class="num">GPU Wh</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-);
+        </thead>
+        <tbody>
+          {[...run.attempts].sort((a, b) => a.task.localeCompare(b.task) || a.round - b.round).map((a) => (
+            <tr>
+              <td>{a.task}<div class="muted small">{sentence(a.category)}</div></td>
+              <td class="num">{a.round}</td>
+              <td>
+                <span class={a.passed ? 'try pass' : 'try fail'} aria-hidden="true">{a.passed ? '✓' : '✗'}</span> {outcome(a, limit)}
+                {a.passed && a.timed_out && <span class="muted small"> · used all its {limit}</span>}
+                {a.error && <span class="muted small"> · {a.error}</span>}
+              </td>
+              <td class="num">{num(a.work_s / 60, 1)}</td>
+              <td class="num">{a.turns ?? DASH}</td>
+              <td class="num">{num(a.prompt_tokens, 0)}</td>
+              <td class="num">{a.cached_tokens != null && a.prompt_tokens ? percent(a.cached_tokens / a.prompt_tokens) : DASH}</td>
+              <td class="num">{num(a.completion_tokens, 0)}</td>
+              <td class="num">{a.reasoning_tokens != null && a.completion_tokens ? percent(a.reasoning_tokens / a.completion_tokens) : DASH}</td>
+              <td class="num">{a.gpu_j != null ? num(a.gpu_j / 3600, 1) : DASH}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 
 const MetricTable = (props: { metrics: MetricRow[] }) => (
   <div class="table-wrap">

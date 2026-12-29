@@ -45,7 +45,7 @@ export function pageRoutes(db: Db, probe: ProbeFn) {
         title="How it's measured"
         tab="benchmarks"
         path="/methodology"
-        description="How Local Inference measures models on one RTX 3090: coding tasks from Terminal-Bench 2.1, the chat benchmark, explicit engine flags, GPU telemetry, power and efficiency, and limits."
+        description="How Local Inference measures models on one RTX 3090: coding tasks from Terminal-Bench 2.1, reasoning on chess puzzles, the chat benchmark, explicit engine flags, GPU telemetry, power and efficiency, and limits."
       >
         <Methodology {...getHardware(db)} />
       </Layout>,

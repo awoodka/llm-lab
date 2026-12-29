@@ -211,11 +211,13 @@ figure.chart figcaption p { margin: 2px 0 8px; font-size: 14px; }
 #setup .group { color: var(--ink); }
 #setup .bar { padding-right: 24px; }
 #setup h3 { margin: 40px 0 6px; font-weight: 500; color: var(--muted); }
-#setup details { padding: 7px 0; border-top: 1px solid var(--hair); }
-#setup summary { cursor: pointer; list-style: none; }
-#setup summary::-webkit-details-marker { display: none; }
-#setup summary::after { content: "+"; margin-left: 8px; color: var(--muted); }
-#setup [open] summary::after { content: "−"; }
+#setup details, .elsewhere { padding: 7px 0; border-top: 1px solid var(--hair); }
+:is(#setup, .elsewhere) summary { cursor: pointer; list-style: none; }
+:is(#setup, .elsewhere) summary::-webkit-details-marker { display: none; }
+:is(#setup, .elsewhere) summary::after { content: "+"; margin-left: 8px; color: var(--muted); }
+:is(#setup [open], .elsewhere[open]) summary::after { content: "−"; }
+.elsewhere { margin-top: 28px; }
+.elsewhere table { max-width: 420px; }
 #setup code { display: block; padding: 8px 0; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 
 @media (hover: hover) {
