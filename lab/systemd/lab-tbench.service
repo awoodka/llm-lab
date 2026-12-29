@@ -1,4 +1,4 @@
-# The Terminal-Bench queue: `lab tbench run`, from its own fixed copy, for days. scripts/install-tbench.sh installs it.
+# The Terminal-Bench queue: `lab tbench run`, from its own fixed copy, for days. scripts/install-queue.sh installs it.
 # A system unit, so it starts at boot and goes on after a crash. An ended queue exits 0 at once.
 [Unit]
 Description=lab: Terminal-Bench queue

@@ -6,7 +6,6 @@ The caller holds the GPU. Whatever ends the step, an error, a signal or the last
 import os
 import signal
 import socket
-import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -22,13 +21,12 @@ from lab.engines.base import Engine, ServerDialect, get_engine
 from lab.engines.process import ServerProcess
 from lab.store import RunDir
 from lab.evals import harbor, state
+from lab.evals.benches import BENCHES
 from lab.evals.effort import check_xhigh
 from lab.evals.interrupt import deferred
-from lab.evals.proxy import CAP_TOKENS
 from lab.evals.records import Plan
 from lab.telemetry import Telemetry
 
-TIER = "terminal-bench"
 EVAL_PORT = 8082
 TELEMETRY_INTERVAL_S = 10.0  # not ten a second, the default: a step runs for hours
 
@@ -136,20 +134,14 @@ def _open_run(plan: Plan, model: ModelSpec, cfg: ConfigSpec, engine: Engine, lin
         if rd.load().config.config_hash != catalog.config_hash(model, cfg):
             raise BootError(f"{model.slug}/{cfg.slug} is not the config that {rd.path.name} began with")
         return rd
-    ctx = start_run(model, cfg, "evals", engine, catalog.resolve_model_path(model), "lab tbench run", tier=TIER)
-    ctx.bundle.run.raw.update(
-        plan=plan.name, rounds=plan.rounds, cap={"cap_tokens": CAP_TOKENS, "ctx": cfg.params.ctx}, versions=_versions(),
-        suite={"key": plan.suite.key, "commit": plan.suite.commit, "images": {t.id: f"{t.image}@{t.digest}" for t in plan.suite.tasks}},
-    )
+    ctx = start_run(model, cfg, "evals", engine, catalog.resolve_model_path(model), f"lab {state.group} run", tier=plan.bench)
+    bench = BENCHES[plan.bench]
+    ctx.bundle.run.raw.update(plan=plan.name, rounds=plan.rounds, versions=bench.versions(), **bench.public_facts(plan))
+    ctx.bundle.run.raw["cap"]["ctx"] = cfg.params.ctx
     ctx.rd.save(ctx.bundle)
     link.unlink(missing_ok=True)
     link.symlink_to(ctx.rd.path.resolve())
     return ctx.rd
-
-
-def _versions() -> dict[str, str]:
-    commands = {"harbor": [str(harbor.HARBOR), "--version"], "docker": ["docker", "version", "--format", "{{.Server.Version}}"]}
-    return {k: subprocess.run(v, capture_output=True, text=True, check=True, timeout=60).stdout.strip() for k, v in commands.items()}
 
 
 def check_port_free() -> None:

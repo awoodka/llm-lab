@@ -1,5 +1,6 @@
 #!/bin/bash
-# install-tbench.sh COMMIT [--copy-only]: put the Terminal-Bench queue in place, without starting it.
+# install-queue.sh tbench|evals COMMIT [--copy-only]: put a queue in place, without starting it. `tbench` is Terminal-Bench,
+# `evals` is every other benchmark.
 #
 # The queue runs from its own copy of the lab at COMMIT, so later edits can't reach a run that takes days. The copy
 # shares the original's state, runs and settings.yaml: it is the same GPU lock, the same lab mode and the same site.
@@ -7,22 +8,23 @@
 # it refuses while a queue is running.
 set -euo pipefail
 
+die() { echo "install-queue: $*" >&2; exit 1; }
+
+[ $# -ge 2 ] && [ $# -le 3 ] && [[ $1 =~ ^(tbench|evals)$ ]] && [ "${3:---copy-only}" = --copy-only ] ||
+  die "usage: $0 tbench|evals COMMIT [--copy-only]"
+QUEUE=$1
 ORIGINAL=${LAB_ORIGINAL:-/home/alex/llm-lab}
-COPY=${LAB_COPY:-/home/alex/tbench/lab-run}
-UNITS=(lab-tbench.service lab-tbench-failed.service)
-
-die() { echo "install-tbench: $*" >&2; exit 1; }
-
-[ $# -ge 1 ] && [ $# -le 2 ] && [ "${2:---copy-only}" = --copy-only ] || die "usage: $0 COMMIT [--copy-only]"
-commit=$(git -C "$ORIGINAL" rev-parse --verify --quiet "$1^{commit}") || die "$ORIGINAL has no commit $1"
+COPY=${LAB_COPY:-/home/alex/$QUEUE/lab-run}
+UNITS=("lab-$QUEUE.service" "lab-$QUEUE-failed.service")
+commit=$(git -C "$ORIGINAL" rev-parse --verify --quiet "$2^{commit}") || die "$ORIGINAL has no commit $2"
 
 # Held until this script ends, so a queue can't start on a half-made copy.
-mkdir -p "$ORIGINAL/lab/state/tbench" "$ORIGINAL/lab/runs"
-exec 9>>"$ORIGINAL/lab/state/tbench/lock"
-flock -n 9 || die "a queue is running; stop it first (sudo systemctl stop lab-tbench)"
+mkdir -p "$ORIGINAL/lab/state/$QUEUE" "$ORIGINAL/lab/runs"
+exec 9>>"$ORIGINAL/lab/state/$QUEUE/lock"
+flock -n 9 || die "a queue is running; stop it first (sudo systemctl stop lab-$QUEUE)"
 # Between a crash and its restart the unit holds no lock, but it is not idle either.
-case $(systemctl is-active lab-tbench.service || true) in
-  active | activating | deactivating | reloading) die "lab-tbench.service is not stopped (sudo systemctl stop lab-tbench)" ;;
+case $(systemctl is-active "lab-$QUEUE.service" || true) in
+  active | activating | deactivating | reloading) die "lab-$QUEUE.service is not stopped (sudo systemctl stop lab-$QUEUE)" ;;
 esac
 
 if [ ! -e "$COPY" ]; then
@@ -40,14 +42,14 @@ for shared in state runs settings.yaml; do
 done
 
 (cd "$COPY/lab" && uv sync --frozen --no-dev --quiet)
-"$COPY/lab/.venv/bin/lab" tbench --help >/dev/null || die "the copy's lab command does not run"
+"$COPY/lab/.venv/bin/lab" "$QUEUE" --help >/dev/null || die "the copy's lab command does not run"
 echo "$COPY is at $commit"
-[ "${2:-}" != --copy-only ] || exit 0
+[ "${3:-}" != --copy-only ] || exit 0
 
 for unit in "${UNITS[@]}"; do
   sudo install -m 0644 "$COPY/lab/systemd/$unit" "/etc/systemd/system/$unit"
 done
 sudo systemctl daemon-reload
 # Enabled, because lab mode outlives a reboot: a queue that didn't come back would leave chat off for good.
-sudo systemctl enable lab-tbench.service
-echo "installed. Start it with: sudo systemctl start lab-tbench"
+sudo systemctl enable "lab-$QUEUE.service"
+echo "installed. Start it with: sudo systemctl start lab-$QUEUE"

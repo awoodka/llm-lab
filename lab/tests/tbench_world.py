@@ -39,6 +39,8 @@ class World:
         self.more_env = {"REAL_HARBOR": "1", "HOME": str(Path.home())} if real_harbor else {}
         self.root = home / "lab"
         self.queues: list[subprocess.Popen[str]] = []
+        #: The command group the world's queue belongs to.
+        self.group = "tbench"
         (home / "bin").mkdir(parents=True)
         (home / "servers").mkdir()
         (self.root / "state").mkdir(parents=True)
@@ -80,6 +82,14 @@ class World:
              "digest": "sha256:0"} for t in tasks]}
         (self.root / "subsets/terminal-bench-2.1.json").write_text(json.dumps(suite))
         done = self.lab("tbench", "plan", name, *refs, "--rounds", str(rounds))
+        assert done.returncode == 0, done.stderr
+        return refs
+
+    def plan_chess(self, models: list[str], puzzles: int, trial: int) -> list[str]:
+        self.group = "evals"
+        refs = [self.model(m) for m in models]
+        tasks = ",".join(f"puzzle-{n:03}" for n in range(1, puzzles + 1))
+        done = self.lab("evals", "plan", "chess-puzzles", "main", *refs, "--trial", str(trial), "--tasks", tasks)
         assert done.returncode == 0, done.stderr
         return refs
 
@@ -128,7 +138,7 @@ class World:
 
     @property
     def log(self) -> Path:
-        return self.root / "state/tbench/main/events.jsonl"
+        return self.root / "state" / self.group / "main/events.jsonl"
 
     @property
     def events(self) -> list[dict]:
@@ -223,7 +233,7 @@ def main() -> None:
     from lab.engines.vllm import VllmDialect
     from lab.gpu import hosted
     from lab.schema import EngineBuild
-    from lab.evals import harbor, queue, session
+    from lab.evals import chess, harbor, queue, session
     from lab.evals.records import Graded, SetupFailed, Usage
 
     class Engine:
@@ -297,7 +307,8 @@ def main() -> None:
             (world / "oracle-fails").touch()
             (world / "behaviour.json").unlink()
             return SetupFailed(cause="environment")
-        return Graded(passed=how != "fail", work_s=60, grade_s=1, usage=Usage())
+        hours = 3600 * 60 if how == "takes-days" else 60
+        return Graded(passed=how != "fail", timed_out=how == "at-the-limit", work_s=hours, grade_s=1, usage=Usage())
 
     common.hardware_snapshot = lambda: HARDWARE
     hosted.check_power_limit = lambda: None
@@ -310,13 +321,24 @@ def main() -> None:
         harbor.run_oracle = lambda spec, *, trial, run_dir: not (world / "oracle-fails").exists()
         harbor.remove_leftovers = lambda: None
         harbor.downloads_work = lambda: not (world / "offline").exists()
-        queue.CONTAINMENT = world / "bin/containment"
+        harbor.CONTAINMENT = world / "bin/containment"
+    def preflight(session):
+        with open(world / "preflights", "a") as f:
+            f.write(session.ref + "\n")
+        if (world / "preflight-fails").exists():
+            raise chess.PreflightFailed(f"{session.ref}: named no move")
+
+    chess.run_try = run_try
+    chess.preflight = preflight
+    chess.versions = lambda: {"inspect": "0.3"}
+    chess._pinned = lambda: True
+    chess._grader_works = lambda: not (world / "oracle-fails").exists()
     harbor.ANSWER_TIMEOUT_S = 0.5
     session.EVAL_PORT = int((world / "port").read_text())
     session.ServerProcess = Server
     session.Telemetry = Telemetry
     session.get_engine = lambda name, cfg=None: Engine()
-    queue.MIN_DISK_BYTES = 0
+    queue.MIN_DISK_BYTES = 10**18 if (world / "disk-full").exists() else 0
     queue.HAND_BACK_RETRY_S = 0.1
     queue.RETRY_S, queue.GIVE_UP_S = map(float, os.environ["WAITS"].split())
     cli.app(args)

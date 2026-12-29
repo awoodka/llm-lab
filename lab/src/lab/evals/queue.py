@@ -7,7 +7,6 @@ machine stays in lab mode from the first step until the queue has ended, and the
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import time
 import traceback
@@ -24,10 +23,13 @@ from lab.gpu import hosted
 from lab.gpu.hosted import GpuBusy, exclusive_gpu
 from lab.gpu.lock import LockBusy
 from lab.gpu.power import PowerLimitTooHigh
-from lab.evals import harbor, interrupt, state
+from lab.evals import interrupt, state
+from lab.evals.benches import BENCHES, Bench, Check
+from lab.evals.chess import PreflightFailed
 from lab.evals.interrupt import deferred
-from lab.evals.position import Position, RunTask, Step
-from lab.evals.records import BootFailed, Event, QueueEnded, Reopened, SetupFailed, TryEnded, TryStarted
+from lab.evals.position import Finished, Position, RunTask, Step, TrialOver
+from lab.evals.records import BootFailed, Event, Plan, QueueEnded, Reopened, SetupFailed, TrialPassed, TryEnded, TryStarted
+from lab.evals.report import trial_problems
 from lab.evals.session import BootError, Session, check_port_free, serve, stop_orphans
 
 RETRY_S = 600.0
@@ -36,9 +38,6 @@ MIN_DISK_BYTES = 50 * 10**9
 #: Starts in a row that finish no try. The service's own start limit only sees crashes that come quickly.
 FRUITLESS_STARTS = 10
 HAND_BACK_RETRY_S = 30.0
-CONTAINMENT = harbor.TBENCH / "setup/containment.sh"
-#: Opens every reason the queue gives for lab mode, which is how a later start knows that lab mode is its own.
-REASON = "Benchmark "
 REASON_MAX = 80
 #: The exit code after a signal. The unit takes it for a clean stop, and starts the queue again unless it was told to stop.
 STOPPED = 143
@@ -54,6 +53,10 @@ class NotReady(RuntimeError):
 
 class GaveUp(RuntimeError):
     pass
+
+
+class TrialFailed(RuntimeError):
+    """The first tasks went badly enough that a person should look before the rest run."""
 
 
 def _say(msg: str) -> None:
@@ -89,10 +92,12 @@ class Queue:
     def __init__(self, home: Path):
         self.home = home
         self.plan = state.load_plan(home)
+        self.bench = BENCHES[self.plan.bench]
         self.log = state.EventLog(home)
         self.position = Position(self.plan, self.log.events)
         self.waiting_since: float | None = None
-        self.oracles = 0
+        self.grader_checks = 0
+        self.preflown: set[str] = set()
 
     def record(self, event: Event) -> None:
         self.log.append(event)
@@ -104,7 +109,7 @@ class Queue:
     def run(self) -> None:
         """Until the plan is done or the queue gives up. The log says which, and only then does chat come back."""
         if self.position.ended:
-            if _chat_was_left_off():
+            if _chat_was_left_off(self.bench):
                 give_chat_back()
             return
         try:
@@ -114,16 +119,23 @@ class Queue:
             end = QueueEnded(at=now_iso(), reason="complete", detail=f"did not finish: {', '.join(failed)}" if failed else "")
         except GaveUp as e:
             end = QueueEnded(at=now_iso(), reason="gave_up", detail=str(e))
+        except TrialFailed as e:
+            end = QueueEnded(at=now_iso(), reason="trial_failed", detail=str(e))
         finally:
             with deferred(), suppress(Exception):
-                harbor.remove_leftovers()
+                self.bench.remove_leftovers()
         self.record(end)
         self._starts.unlink(missing_ok=True)
         _say(f"queue ended: {end.reason} {end.detail}")
         give_chat_back()
 
     def _work(self) -> None:
-        while isinstance(todo := self.position.next, RunTask):
+        while not isinstance(todo := self.position.next, Finished | QueueEnded):
+            if isinstance(todo, TrialOver):
+                if problems := trial_problems(self.position):
+                    raise TrialFailed("; ".join(problems))
+                self.record(TrialPassed(at=now_iso()))
+                continue
             try:
                 self._run_step(todo.step)
             except BootError as e:
@@ -141,6 +153,7 @@ class Queue:
             self._check_machine()
             _beat()
             with serve(self.plan, step.ref, self.home) as session:
+                self._preflight(session)
                 while isinstance(todo := self.position.next, RunTask) and todo.step == step:
                     self._until_task_can_start(todo, session)
                     self._run_try(todo, session)
@@ -148,12 +161,12 @@ class Queue:
 
     def _run_try(self, todo: RunTask, session: Session) -> None:
         (n, ref), task, try_n = todo
-        trial = f"tb21-r{n}-{task.id}-t{try_n}"
+        trial = self.bench.trial_name(n, task, try_n)
         which = dict(ref=ref, round=n, task=task.id, try_n=try_n)
         _say(f"{ref} round {n}: {task.id}, try {try_n}")
         self.record(TryStarted(at=now_iso(), **which))
         try:
-            outcome = harbor.run_try(
+            outcome = self.bench.run_try(
                 task, trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect, model_name=ref,
                 ctx=session.cfg.params.ctx, server_alive=session.alive, energy_j=session.telemetry.energy_j)
         except Exception as e:  # noqa: BLE001 - one task that breaks the lab must not end the queue
@@ -162,31 +175,41 @@ class Queue:
         self.record(TryEnded(at=now_iso(), trial=trial, outcome=outcome, **which))
         self._starts.unlink(missing_ok=True)
 
+    def _preflight(self, session: Session) -> None:
+        """What a trial proves first, once for each model."""
+        if self.position.trial_passed or session.ref in self.preflown:
+            return
+        _say(f"{session.ref}: preflight")
+        try:
+            self.bench.preflight(session)
+        except PreflightFailed as e:
+            if not session.alive():
+                raise BootError("the server died in the preflight") from e
+            raise TrialFailed(f"preflight failed: {e}") from e
+        self.preflown.add(session.ref)
+        _beat()
+
     # -- checks ----------------------------------------------------------------
     def _check_machine(self) -> None:
         """What must hold before a model gets the GPU for hours."""
         if (free := shutil.disk_usage(paths.RUNS).free) < MIN_DISK_BYTES:
             raise NotReady("disk space", f"{free / 1e9:.0f} GB free")
         _check("the server's port", check_port_free)
-        _check("Docker", harbor.remove_leftovers)
-        _check("the firewall", lambda: subprocess.run([str(CONTAINMENT)], check=True, timeout=300))
-        _check("the grader", self._oracle_passes)
+        self._check_all(self.bench.machine_checks)
 
-    def _oracle_passes(self) -> bool:
-        """One official solution, of a different task each time, so one that broke can't hold up the queue on its own."""
-        task = self.plan.suite.tasks[self.oracles % len(self.plan.suite.tasks)]
-        self.oracles += 1
-        trial = f"tb21-oracle-{task.id}-{time.strftime('%Y%m%dT%H%M%S')}"
-        return harbor.run_oracle(task, trial=trial, run_dir=self.home / "oracle")
+    def _check_all(self, checks: Callable[[Plan, Path, int], list[Check]]) -> None:
+        self.grader_checks += 1
+        for what, check in checks(self.plan, self.home, self.grader_checks - 1):
+            _check(what, check)
 
     def _until_task_can_start(self, todo: RunTask, session: Session) -> None:
         while True:
             try:
-                _check("Docker", harbor.remove_leftovers)
-                _check("the internet", harbor.downloads_work)
+                for what, check in self.bench.task_checks():
+                    _check(what, check)
                 # Or a machine that broke in the middle of a step would use up every task's tries in minutes.
                 if any(map(_blames_machine, self.log.events[-1:])):
-                    _check("the grader", self._oracle_passes)
+                    self._check_all(self.bench.grader_checks)
                 break
             except NotReady as e:
                 self._wait(todo.step, e)
@@ -222,15 +245,15 @@ class Queue:
             now = f"{self.position.done_in(step)} of {len(self.plan.suite.tasks)}"
             if last := next((e for e in reversed(self.log.events) if isinstance(e, TryEnded)), None):
                 now += f", last task {datetime.fromisoformat(last.at).astimezone():%H:%M}"
-        text = f"{REASON}{self.position.number(step)}/{len(self.position.steps)} {name}, {now}"
+        text = f"{self.bench.REASON}{self.position.number(step)}/{len(self.position.steps)} {name}, {now}"
         hosted.enter_lab_mode(text[:REASON_MAX])
 
 
 # -- chat ----------------------------------------------------------------------
-def _chat_was_left_off() -> bool:
+def _chat_was_left_off(bench: Bench) -> bool:
     """Whether a queue that ended died before chat was back: lab mode is still the queue's, or is over with chat not started."""
     if mode := hosted.lab_mode():
-        return mode["reason"].startswith(REASON)
+        return mode["reason"].startswith(bench.REASON)
     return not hosted.hosted_active()
 
 
@@ -250,7 +273,7 @@ def run_queue(*, reopen: bool = False) -> int:
     """Run the current plan to its end. Returns the exit code."""
     interrupt.install()
     if (home := state.plan_dir()) is None:
-        _say("nothing is planned (`lab tbench plan`)")
+        _say(f"nothing is planned (`lab {state.group} plan`)")
         return 0
     try:
         with state.queue_lock(home.name):

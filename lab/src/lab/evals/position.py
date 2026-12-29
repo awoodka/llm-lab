@@ -8,7 +8,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from lab.evals.records import BootFailed, Event, Graded, Plan, QueueEnded, Reopened, SetupFailed, TaskSpec, TryEnded, TryStarted
+from lab.evals.records import (
+    BootFailed,
+    Event,
+    Graded,
+    Plan,
+    QueueEnded,
+    Reopened,
+    SetupFailed,
+    Task,
+    TrialPassed,
+    TryEnded,
+    TryStarted,
+)
 
 #: Setup failures that exclude an attempt.
 SETUP_FAILURES = 3
@@ -28,8 +40,12 @@ class Step(NamedTuple):
 
 class RunTask(NamedTuple):
     step: Step
-    task: TaskSpec
+    task: Task
     try_n: int
+
+
+class TrialOver(NamedTuple):
+    """Every trial task is done. Whether that went well is for the queue to say."""
 
 
 class Finished(NamedTuple):
@@ -73,13 +89,17 @@ class Position:
         self.attempts = {(step, task.id): Attempt() for step in self.steps for task in plan.suite.tasks}
         self.health = {ref: Health() for ref in plan.refs}
         self.ended: QueueEnded | None = None
+        self.trial_passed = plan.trial == 0
         for event in events:
             self.apply(event)
 
     def apply(self, event: Event) -> None:
         match event:
             case Reopened():
+                self.trial_passed |= self.ended is not None and self.ended.reason == "trial_failed"
                 self.ended = None
+            case TrialPassed():
+                self.trial_passed = True
             case QueueEnded():
                 self.ended = event
             case BootFailed(ref=ref):
@@ -115,16 +135,25 @@ class Position:
             self.steps.sort(key=lambda s: s.ref == ref)
 
     @property
-    def next(self) -> RunTask | Finished | QueueEnded:
+    def next(self) -> RunTask | TrialOver | Finished | QueueEnded:
         if self.ended:
             return self.ended
-        for step in self.steps:
-            if left := [t for t in self.plan.suite.tasks if not self.attempts[step, t.id].done]:
+        if not self.trial_passed:
+            return self._first_left([s for s in self.steps if s.round == 1], self.trial_tasks) or TrialOver()
+        return self._first_left(self.steps, self.plan.suite.tasks) or Finished()
+
+    @property
+    def trial_tasks(self) -> tuple[Task, ...]:
+        return self.plan.suite.tasks[: self.plan.trial]
+
+    def _first_left(self, steps: Iterable[Step], tasks: Iterable[Task]) -> RunTask | None:
+        for step in steps:
+            if left := [t for t in tasks if not self.attempts[step, t.id].done]:
                 # A task whose setup failed waits until the step's other tasks had their turn, so a bad hour can't use up
                 # all its tries, and a model that keeps crashing gets its strike before any task is excluded.
                 task = min(left, key=lambda t: self.attempts[step, t.id].setup_failures)
                 return RunTask(step, task, self.attempts[step, task.id].tries + 1)
-        return Finished()
+        return None
 
     @property
     def ranked(self) -> list[str]:

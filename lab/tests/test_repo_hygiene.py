@@ -70,3 +70,11 @@ def test_the_patterns_catch_what_they_are_for(text):
 )
 def test_the_placeholders_pass(text):
     assert not leaks_in(text), text
+
+
+def test_no_command_group_hides_a_command_of_the_same_name():
+    from lab.cli import app
+
+    commands = [c.name or c.callback.__name__ for c in app.registered_commands]
+    names = commands + [g.name for g in app.registered_groups]
+    assert len(names) == len(set(names)) and "bench" in commands

@@ -1,4 +1,4 @@
-"""The queue's files, in state/tbench: one directory per plan, `current` pointing at the plan that runs, and a lock.
+"""The queue's files, in state/tbench or state/evals: one directory per plan, `current` pointing at the plan that runs, and a lock.
 
 <plan>/plan.json never changes. <plan>/events.jsonl only grows, one synced line per event. <plan>/runs/ links each
 model to its run directory.
@@ -23,8 +23,13 @@ class QueueRunning(StateError):
     pass
 
 
+#: The command group whose plans this process works on. Terminal-Bench has its own, since its installed queue reads
+#: whatever plan is current there.
+group = "tbench"
+
+
 def root() -> Path:
-    return paths.STATE / "tbench"
+    return paths.STATE / group
 
 
 # -- plans -------------------------------------------------------------------
@@ -120,7 +125,7 @@ def queue_lock(plan: str = "-") -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise QueueRunning("a queue is already running (`lab tbench status`)") from None
+            raise QueueRunning(f"a queue is already running (`lab {group} status`)") from None
         os.ftruncate(fd, 0)
         os.pwrite(fd, f"{os.getpid()} {started_at(os.getpid())} {plan}".encode(), 0)
         try:

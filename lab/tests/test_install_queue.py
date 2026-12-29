@@ -1,11 +1,11 @@
-"""scripts/install-tbench.sh on a throwaway repository, with uv, sudo and systemctl replaced."""
+"""scripts/install-queue.sh on a throwaway repository, with uv, sudo and systemctl replaced."""
 
 import subprocess
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/install-tbench.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/install-queue.sh"
 UV = """#!/bin/bash
 mkdir -p .venv/bin && printf '#!/bin/bash\\nexit 0\\n' > .venv/bin/lab && chmod +x .venv/bin/lab
 """
@@ -27,9 +27,9 @@ def machine(tmp_path):
             return subprocess.run(["git", "-C", str(self.original), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
                                   check=True, capture_output=True, text=True).stdout.strip()
 
-        def install(self, *args: str) -> subprocess.CompletedProcess:
+        def install(self, *args: str, queue: str = "tbench") -> subprocess.CompletedProcess:
             env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(tmp_path), "LAB_ORIGINAL": str(self.original), "LAB_COPY": str(self.copy)}
-            return subprocess.run([str(SCRIPT), *args], env=env, capture_output=True, text=True)
+            return subprocess.run([str(SCRIPT), queue, *args], env=env, capture_output=True, text=True)
 
     m = Machine()
     m.bin.mkdir()
@@ -91,3 +91,12 @@ def test_a_copy_in_use_or_changed_by_hand_is_not_touched(machine):
 def test_an_unknown_commit_changes_nothing(machine):
     assert machine.install("nonsense").returncode == 1
     assert not machine.copy.exists()
+
+
+def test_the_other_queue_has_its_own_lock_and_units(machine):
+    done = machine.install("HEAD", queue="evals")
+    assert done.returncode == 0, done.stderr
+    sudo = machine.sudo_log.read_text()
+    assert "systemctl enable lab-evals.service" in sudo and "lab-evals-failed.service" in sudo and "tbench" not in sudo
+    assert (machine.original / "lab/state/evals/lock").exists()
+    assert machine.install("HEAD", queue="nonsense").returncode == 1

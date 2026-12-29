@@ -1,0 +1,37 @@
+# Every benchmark but Terminal-Bench: `lab evals run`, from its own fixed copy, for days. scripts/install-queue.sh installs it.
+# A system unit, so it starts at boot and goes on after a crash. An ended queue exits 0 at once.
+[Unit]
+Description=lab: benchmark queue
+Wants=user@1000.service network-online.target
+After=user@1000.service network-online.target
+# Five deaths in an hour are not bad luck: stop trying, and put chat back.
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+OnFailure=lab-evals-failed.service
+
+[Service]
+User=alex
+# Chat is a user unit, and `systemctl --user` finds it through this.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStart=/home/alex/evals/lab-run/lab/.venv/bin/lab evals run
+
+Restart=on-failure
+RestartSec=30
+# Without this, systemd 254 and later run OnFailure= at every restart, and chat would start in between.
+RestartMode=direct
+# 143: stopped by a signal. `systemctl stop` ends it there; anyone else's signal does not. 75: another queue has the lock.
+SuccessExitStatus=143 75
+RestartForceExitStatus=143
+# The queue reports before each task and each wait. The longest silence is a model's first boot, 30 minutes, with a
+# preflight after it.
+WatchdogSec=2h
+# A model server that runs out of memory is the queue's to restart, not a reason to stop the queue.
+OOMPolicy=continue
+
+# SIGTERM goes to the queue alone, which stops the task and the model server. Whatever is left when the queue has exited or
+# died gets SIGKILL.
+KillMode=mixed
+TimeoutStopSec=3min
+
+[Install]
+WantedBy=multi-user.target

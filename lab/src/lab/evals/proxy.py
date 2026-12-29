@@ -4,7 +4,9 @@ The agent talks to it and never to the server, so every model is asked the same 
 
 - **The agent never decides how the model samples or how hard it thinks.** Those fields are dropped from each request,
   so what runs is what the config was launched with.
-- **Every answer gets the same cap**, thinking included, or the context that is left if that is less.
+- **Every answer gets the same cap**, thinking included, or the context that is left if that is less. A benchmark can
+  instead give a whole try `total_tokens`. Then the one request that forces a tool call is the final answer: it gets
+  `FINAL_TOKENS` of its own, and little thinking, since the time for that is over.
 - **A try shares no prompt cache with another**, so its time isn't shortened by work that was done before it.
 - **A request that the agent gives up on stops the model.** The connection to the server is closed with it, so an answer
   nobody waits for doesn't keep the GPU busy into the next task.
@@ -29,6 +31,9 @@ from lab.evals.records import Usage
 
 #: How many tokens one answer may use. Fixed, to keep quality and speed apart: a faster config answers sooner, never longer.
 CAP_TOKENS = 32768
+#: For the answer a model must give when it has used up its try's total.
+FINAL_TOKENS = 16_000
+FINAL_EFFORT = {"reasoning_effort": "low"}
 #: Dropped along with the dialect's sampling fields. The proxy sets the answer's size itself, and a template argument
 #: can change how hard the model thinks.
 DROPPED_FIELDS = frozenset({"max_tokens", "max_completion_tokens", "n_predict", "min_tokens", "chat_template_kwargs"})
@@ -49,13 +54,15 @@ class AgentProxy(ThreadingHTTPServer):
     benchmark solutions.
     """
 
-    def __init__(self, upstream: str, dialect: ServerDialect, ctx: int, *, trial: str, log: Path, replies: Path):
+    def __init__(self, upstream: str, dialect: ServerDialect, ctx: int, *, trial: str, log: Path, replies: Path,
+                 total_tokens: int | None = None):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.base_url = f"http://127.0.0.1:{self.server_port}/v1"
         self.upstream = upstream
         self.dialect = dialect
         self.ctx = ctx
         self.trial = trial
+        self.total_tokens = total_tokens
         self.client = httpx.Client(timeout=UPSTREAM_TIMEOUT)
         #: The log entry of each request, in the order they ended.
         self.entries: list[dict[str, Any]] = []
@@ -78,6 +85,19 @@ class AgentProxy(ThreadingHTTPServer):
             for path, line in ((self._log, entry), (self._replies, {**entry, "reply": reply})):
                 with open(path, "a") as f:
                     f.write(json.dumps(line) + "\n")
+
+    def is_final(self, body: dict[str, Any]) -> bool:
+        return self.total_tokens is not None and body.get("tool_choice") not in (None, "auto", "none")
+
+    def allowance(self, body: dict[str, Any], prompt_tokens: int) -> int:
+        """How many tokens the answer to this request may use."""
+        if self.is_final(body):
+            cap = FINAL_TOKENS
+        elif self.total_tokens is None:
+            cap = CAP_TOKENS
+        else:
+            cap = self.total_tokens - sum(e.get("completion_tokens", 0) for e in self.entries)
+        return max(0, min(cap, self.ctx - prompt_tokens))
 
     # -- what the agent did ----------------------------------------------------
     @property
@@ -126,6 +146,8 @@ class _Handler(BaseHTTPRequestHandler):
         asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
         dropped = dialect.sampling_fields | DROPPED_FIELDS
         body = {k: v for k, v in asked.items() if k not in dropped}
+        if proxy.is_final(body):
+            body["chat_template_kwargs"] = FINAL_EFFORT
         entry: dict[str, Any] = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": proxy.trial}
 
         def record(reply: Any = None, **outcome: Any) -> None:
@@ -136,7 +158,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         try:
             prompt_tokens = dialect.count_prompt(proxy.client, proxy.upstream, body)
-            allowance = max(0, min(CAP_TOKENS, proxy.ctx - prompt_tokens))
+            allowance = proxy.allowance(body, prompt_tokens)
             entry.update(prompt_tokens=prompt_tokens, allowance=allowance)
             if not allowance:
                 record(no_allowance=True, seconds=seconds())

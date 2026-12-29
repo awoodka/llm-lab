@@ -14,10 +14,17 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class TaskSpec(Record):
+class Task(Record):
+    """One thing a model is graded on. A benchmark that needs to know more has a subclass."""
+
     id: str
     category: str
     difficulty: str
+
+
+class TaskSpec(Task):
+    """A Terminal-Bench task."""
+
     agent_timeout_s: float
     verifier_timeout_s: float
     image: str
@@ -25,12 +32,12 @@ class TaskSpec(Record):
 
 
 class Suite(Record):
-    """subsets/terminal-bench-2.1.json: the locked task list, in the order every model runs it."""
+    """The locked task list, in the order every model runs it."""
 
     key: str
     commit: str
     dropped: dict[str, str]
-    tasks: tuple[TaskSpec, ...]
+    tasks: tuple[TaskSpec | Task, ...]
 
 
 class Plan(Record):
@@ -38,6 +45,10 @@ class Plan(Record):
     refs: tuple[str, ...]
     rounds: int
     suite: Suite
+    #: A key of lab.evals.benches.BENCHES, and the tier of the runs.
+    bench: str = "terminal-bench"
+    #: How many tasks every model does before any model goes on. The queue ends there if they went badly.
+    trial: int = 0
 
 
 class Usage(Record):
@@ -60,6 +71,7 @@ class Graded(Record):
 
     kind: Literal["graded"] = "graded"
     passed: bool
+    #: The model used up what the benchmark allows for one task: its time, or its tokens.
     timed_out: bool = False
     #: Exception class name only. Messages can hold private paths.
     error_type: str | None = None
@@ -110,19 +122,26 @@ class BootFailed(Record):
     error_type: str
 
 
+class TrialPassed(Record):
+    event: Literal["trial_passed"] = "trial_passed"
+    at: str
+
+
 class QueueEnded(Record):
     """Nothing more runs until a `Reopened`. A reboot after this must not take the GPU again."""
 
     event: Literal["queue_ended"] = "queue_ended"
     at: str
-    reason: Literal["complete", "gave_up"]
+    reason: Literal["complete", "gave_up", "trial_failed"]
     detail: str = ""
 
 
 class Reopened(Record):
+    """Someone looked and wants the queue to go on. After a failed trial that accepts the trial as it is."""
+
     event: Literal["reopened"] = "reopened"
     at: str
 
 
-Event = Annotated[TryStarted | TryEnded | BootFailed | QueueEnded | Reopened, Field(discriminator="event")]
+Event = Annotated[TryStarted | TryEnded | BootFailed | TrialPassed | QueueEnded | Reopened, Field(discriminator="event")]
 EVENT: TypeAdapter[Event] = TypeAdapter(Event)

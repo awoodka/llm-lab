@@ -3,15 +3,18 @@
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+from lab.evals.benches import BENCHES
 from lab.evals.position import Position, RunTask, Step
 from lab.evals.records import Event, Graded, Plan, TryEnded, TryStarted
 
-#: Fewer shared tasks than this is not the benchmark any more.
-MIN_SHARED_TASKS = 38
 #: 95% over the three pairs that three models make.
 CONFIDENCE = 0.983
+#: Above these a trial stops the queue. A score mostly made by the limit is not the model's, and a run this long is
+#: worth a second look.
+TRIAL_MAX_SHARE = 0.5
+TRIAL_MAX_HOURS = 48.0
 
 
 def beats(a: Sequence[float], b: Sequence[float]) -> bool:
@@ -37,6 +40,38 @@ def shared_tasks(position: Position, rounds: Sequence[int]) -> list[str]:
     """The tasks that every ranked model has graded in each of `rounds`."""
     steps = [Step(n, ref) for n in rounds for ref in position.ranked]
     return [t.id for t in position.plan.suite.tasks if steps and all(position.attempts[step, t.id].graded for step in steps)]
+
+
+def _graded_in(position: Position, step: Step) -> list[Graded]:
+    return [g for t in position.plan.suite.tasks if (g := position.attempts[step, t.id].graded)]
+
+
+def hours(position: Position, *, left: bool) -> float | None:
+    """How long the queue still takes, or takes altogether, if each model goes on at its average so far. None while a
+    model has no graded task to go by. Boots and waits come on top."""
+    total = 0.0
+    for step in position.steps:
+        seconds = [g.work_s + g.grade_s for n in range(1, position.plan.rounds + 1) for g in _graded_in(position, Step(n, step.ref))]
+        tasks = len(position.plan.suite.tasks) - (position.done_in(step) if left else 0)
+        if tasks and not seconds:
+            return None
+        total += tasks * statistics.fmean(seconds) if tasks else 0
+    return total / 3600
+
+
+def trial_problems(position: Position) -> list[str]:
+    """Why the rest should not run before someone has looked."""
+    problems = [f"{ref} did not finish" for ref in position.failed]
+    for ref in position.ranked:
+        attempts = {t.id: position.attempts[Step(1, ref), t.id] for t in position.trial_tasks}
+        problems += [f"{ref} has no result for {task}" for task, a in attempts.items() if a.excluded]
+        graded = [a.graded for a in attempts.values() if a.graded]
+        for what, n in (("used up the limit", sum(g.timed_out for g in graded)), ("ended in an error", sum(g.error_type is not None for g in graded))):
+            if graded and n / len(graded) > TRIAL_MAX_SHARE:
+                problems.append(f"{ref}: {n} of {len(graded)} {what}")
+    if (total := hours(position, left=False)) is not None and total > TRIAL_MAX_HOURS:
+        problems.append(f"the whole run would take {total:.0f} hours, and the limit is {TRIAL_MAX_HOURS:.0f}")
+    return problems
 
 
 def report_text(plan: Plan, events: Sequence[Event]) -> str:
@@ -66,8 +101,8 @@ def report_text(plan: Plan, events: Sequence[Event]) -> str:
 
     if position.ended is None:
         lines += ["", "The queue has not ended, so this can still change."]
-    if len(shared) < MIN_SHARED_TASKS:
-        lines += ["", f"Not publishable: {len(shared)} shared tasks, and it takes {MIN_SHARED_TASKS}."]
+    if len(shared) < (needed := BENCHES[plan.bench].MIN_SHARED_TASKS):
+        lines += ["", f"Not publishable: {len(shared)} shared tasks, and it takes {needed}."]
     if dropped := [f"{t.id} ({', '.join(ref for ref in ranked if not all(graded(ref, t.id)))})"
                    for t in plan.suite.tasks if rounds and t.id not in shared]:
         lines += ["", f"Left out for every model, because these could not grade them: {', '.join(dropped)}"]
@@ -89,13 +124,20 @@ def status_text(plan: Plan, events: Sequence[Event], pid: int | None) -> str:
         lines.append(f"last try: {last.ref} round {last.round}, {last.task}, {_minutes_since(last.at)} min ago")
     if isinstance(todo := position.next, RunTask) and not (isinstance(last, TryStarted) and pid):
         lines.append(f"next: {todo.step.ref} round {todo.step.round}, {todo.task.id}, try {todo.try_n}")
-    rows = [("round", "model", "done", "solved", "excluded", "")]
+    if position.ended is None and (left := hours(position, left=True)) is not None:
+        lines.append(f"left: about {left:.1f} h, so until {datetime.now().astimezone() + timedelta(hours=left):%a %H:%M}")
+    if plan.trial:
+        lines.append(f"trial: {'passed' if position.trial_passed else f'the first {plan.trial} tasks of each model come first'}")
+    rows = [("round", "model", "done", "solved", "at the limit", "errors", "excluded", "min/task", "")]
     for step in position.steps:
         attempts = [position.attempts[step, t.id] for t in plan.suite.tasks]
+        graded = _graded_in(position, step)
         strikes = position.health[step.ref].strikes
-        rows.append((str(step.round), step.ref, f"{position.done_in(step)} of {len(attempts)}", str(sum(bool(a.graded and a.graded.passed) for a in attempts)),
-                     str(sum(a.excluded for a in attempts)), f"{strikes} strike" if strikes else ""))
-    rows += [("-", ref, "did not finish", "", "", "") for ref in position.failed]
+        rows.append((str(step.round), step.ref, f"{position.done_in(step)} of {len(attempts)}", str(sum(g.passed for g in graded)),
+                     str(sum(g.timed_out for g in graded)), str(sum(g.error_type is not None for g in graded)),
+                     str(sum(a.excluded for a in attempts)), f"{statistics.fmean(g.work_s for g in graded) / 60:.1f}" if graded else "",
+                     f"{strikes} strike" if strikes else ""))
+    rows += [("-", ref, "did not finish", *[""] * 6) for ref in position.failed]
     return "\n".join([*lines, "", *_table(rows)])
 
 

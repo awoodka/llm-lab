@@ -226,7 +226,7 @@ and a job to do, and the task's own tests decide whether it is solved. The site'
 and when a lead counts.
 
 ```sh
-lab/scripts/install-tbench.sh <commit>       # first, and again after the lab changes: the queue runs from a fixed copy
+lab/scripts/install-queue.sh tbench <commit> # first, and again after the lab changes: the queue runs from a fixed copy
 cd lab
 uv run lab tbench plan <name> <model>/<config> <model>/<config> --rounds 2
 sudo systemctl start lab-tbench              # days of work; the lab goes into lab mode until it ends

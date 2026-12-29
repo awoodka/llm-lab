@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from lab.evals.position import Finished, Position, RunTask, Step
+from lab.evals.position import Finished, Position, RunTask, Step, TrialOver
 from lab.evals.records import (
     BootFailed,
     Event,
@@ -15,6 +15,7 @@ from lab.evals.records import (
     SetupFailed,
     Suite,
     TaskSpec,
+    TrialPassed,
     TryEnded,
     TryStarted,
     Usage,
@@ -199,3 +200,19 @@ def test_any_history_ends_and_never_repeats_or_interleaves(seed):
             position.apply(event)
     assert log.next == Finished(), "every history ends"
     assert all(a.done for (s, _), a in Position(log.plan, log.events).attempts.items() if s.ref not in Position(log.plan, log.events).failed)
+
+
+def test_a_trial_comes_first_for_every_model_and_only_in_round_one():
+    log = Log(plan("ab", tasks=3).model_copy(update={"trial": 1}))
+    assert [log.try_ends(PASS)[:3] for _ in range(2)] == [("a", 1, "t1"), ("b", 1, "t1")]
+    assert log.next == TrialOver() and isinstance(log.next, TrialOver)
+    log.events.append(TrialPassed(at=AT))
+    assert steps_run(log) == [("a", 1), ("b", 1), ("a", 2), ("b", 2)] and isinstance(log.next, Finished)
+
+
+@pytest.mark.parametrize(("reason", "accepted"), [("trial_failed", True), ("gave_up", False)])
+def test_reopening_accepts_a_failed_trial_but_not_one_that_never_ended(reason, accepted):
+    log = Log(plan("a", tasks=2).model_copy(update={"trial": 1}))
+    log.try_ends(PASS)
+    log.events += [QueueEnded(at=AT, reason=reason), Reopened(at=AT)]
+    assert isinstance(log.next, RunTask if accepted else TrialOver)

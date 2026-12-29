@@ -11,23 +11,35 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from lab import paths
 from lab.engines.base import ServerDialect
 from lab.engines.process import ServerProcess
 from lab.evals.proxy import CAP_TOKENS, AgentProxy
-from lab.evals.records import Graded, Outcome, SetupFailed, TaskSpec
+from lab.evals.records import Graded, Outcome, Plan, SetupFailed, Suite, TaskSpec
+
+if TYPE_CHECKING:
+    from lab.evals.benches import Check
+    from lab.evals.session import Session
 
 TBENCH = Path.home() / "tbench"
 HARBOR = TBENCH / "harbor-venv/bin/harbor"
 TASKS = TBENCH / "terminal-bench-2-1/tasks"
 EXT = Path(__file__).parent / "ext"
+CONTAINMENT = TBENCH / "setup/containment.sh"
+
+REASON = "Benchmark "
+HARNESS = "harbor"
+METRIC = "tasks solved"
+MIN_SHARED_TASKS = 38
 
 #: Every trial's name starts with this, and so does everything `remove_leftovers` may delete.
 PREFIX = "tb21-"
@@ -87,6 +99,44 @@ DOWNLOADS = (
     "https://files.pythonhosted.org/packages/py3/p/pytest/pytest-8.4.1-py3-none-any.whl",
 )
 CURL_IMAGE = "alexgshaw/configure-git-webserver:20251031"  # one of the suite's own, with curl already in it
+
+
+def suite() -> Suite:
+    return Suite.model_validate_json((paths.SUBSETS / "terminal-bench-2.1.json").read_text())
+
+
+def trial_name(n: int, task: TaskSpec, try_n: int) -> str:
+    return f"{PREFIX}r{n}-{task.id}-t{try_n}"
+
+
+def public_facts(plan: Plan) -> dict[str, Any]:
+    images = {t.id: f"{t.image}@{t.digest}" for t in plan.suite.tasks if isinstance(t, TaskSpec)}
+    return {"cap": {"cap_tokens": CAP_TOKENS}, "suite": {"key": plan.suite.key, "commit": plan.suite.commit, "images": images}}
+
+
+def versions() -> dict[str, str]:
+    commands = {HARNESS: [str(HARBOR), "--version"], "docker": ["docker", "version", "--format", "{{.Server.Version}}"]}
+    return {k: subprocess.run(v, capture_output=True, text=True, check=True, timeout=60).stdout.strip() for k, v in commands.items()}
+
+
+def machine_checks(plan: Plan, home: Path, n: int) -> list["Check"]:
+    return [("Docker", remove_leftovers), ("the firewall", lambda: subprocess.run([str(CONTAINMENT)], check=True, timeout=300)),
+            *grader_checks(plan, home, n)]
+
+
+def grader_checks(plan: Plan, home: Path, n: int) -> list["Check"]:
+    """One official solution, of a different task each time, so one that broke can't hold up the queue on its own."""
+    task = plan.suite.tasks[n % len(plan.suite.tasks)]
+    trial = f"{PREFIX}oracle-{task.id}-{time.strftime('%Y%m%dT%H%M%S')}"
+    return [("the grader", lambda: run_oracle(task, trial=trial, run_dir=home / "oracle"))]
+
+
+def task_checks() -> list["Check"]:
+    return [("Docker", remove_leftovers), ("the internet", downloads_work)]
+
+
+def preflight(session: "Session") -> None:
+    """The first tasks show as much."""
 
 
 def run_try(spec: TaskSpec, *, trial: str, run_dir: Path, upstream: str, dialect: ServerDialect, model_name: str, ctx: int,

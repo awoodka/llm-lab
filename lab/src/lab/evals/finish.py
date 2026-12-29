@@ -12,9 +12,10 @@ from pathlib import Path
 from lab.schema import SCHEMA_VERSION, EvalResult, TaskAttempt
 from lab.store import RunDir
 from lab.evals import state
+from lab.evals.benches import BENCHES
 from lab.evals.position import Position, Step
-from lab.evals.records import Event, Graded, Plan, TaskSpec
-from lab.evals.report import MIN_SHARED_TASKS, shared_tasks
+from lab.evals.records import Event, Graded, Plan, Task
+from lab.evals.report import shared_tasks
 from lab.telemetry import THROTTLE_BITS
 
 TELEMETRY_KEYS = ("power_w", "vram_mb", "temp_c", "util")
@@ -31,8 +32,9 @@ def finish(plan: Plan, events: Sequence[Event], home: Path) -> list[RunDir]:
     position = Position(plan, events)
     if position.ended is None:
         raise NotFinished(f"plan {plan.name} has not ended")
-    if (n := len(shared_tasks(position, range(1, plan.rounds + 1)))) < MIN_SHARED_TASKS:
-        raise NotFinished(f"plan {plan.name} has {n} shared tasks, and it takes {MIN_SHARED_TASKS} to publish")
+    needed = BENCHES[plan.bench].MIN_SHARED_TASKS
+    if (n := len(shared_tasks(position, range(1, plan.rounds + 1)))) < needed:
+        raise NotFinished(f"plan {plan.name} has {n} shared tasks, and it takes {needed} to publish")
     return [_finish_run(plan, position, ref, home) for ref in position.ranked]
 
 
@@ -49,9 +51,10 @@ def _finish_run(plan: Plan, position: Position, ref: str, home: Path) -> RunDir:
     by_task: dict[str, list[bool]] = {}
     for a in bundle.attempts:
         by_task.setdefault(a.task, []).append(a.passed)
+    bench = BENCHES[plan.bench]
     bundle.eval_results = [EvalResult(
-        task=plan.suite.key, metric="tasks solved", value=statistics.fmean(map(statistics.fmean, by_task.values())),
-        harness="harbor", harness_version=bundle.run.raw["versions"]["harbor"], subset_id=f"{plan.suite.key}:{plan.suite.commit[:9]}",
+        task=plan.suite.key, metric=bench.METRIC, value=statistics.fmean(map(statistics.fmean, by_task.values())),
+        harness=bench.HARNESS, harness_version=bundle.run.raw["versions"][bench.HARNESS], subset_id=f"{plan.suite.key}:{plan.suite.commit[:9]}",
         n_tasks=len(by_task), attempts_per_task=plan.rounds,
     )]
     samples = list(_samples(rd.raw / "telemetry.jsonl"))
@@ -66,7 +69,7 @@ def _finish_run(plan: Plan, position: Position, ref: str, home: Path) -> RunDir:
     return rd
 
 
-def _attempt(task: TaskSpec, n: int, g: Graded) -> TaskAttempt:
+def _attempt(task: Task, n: int, g: Graded) -> TaskAttempt:
     return TaskAttempt(
         task=task.id, category=task.category, difficulty=task.difficulty, round=n, passed=g.passed, timed_out=g.timed_out,
         error=None if g.timed_out else g.error_type, work_s=g.work_s, grade_s=g.grade_s, turns=g.turns, summaries=g.summaries, gpu_j=g.gpu_j,

@@ -27,12 +27,14 @@ runs_app = typer.Typer(no_args_is_help=True, help="Inspect local runs")
 hosted_app = typer.Typer(no_args_is_help=True, help="Control the always-on hosted model")
 gpu_app = typer.Typer(no_args_is_help=True, help="Run commands with the GPU to themselves")
 tbench_app = typer.Typer(no_args_is_help=True, help="Run Terminal-Bench on several models, unattended")
+evals_app = typer.Typer(no_args_is_help=True, help="Run any other benchmark on several models, unattended")
 app.add_typer(model_app, name="model")
 app.add_typer(config_app, name="config")
 app.add_typer(runs_app, name="runs")
 app.add_typer(hosted_app, name="hosted")
 app.add_typer(gpu_app, name="gpu")
 app.add_typer(tbench_app, name="tbench")
+app.add_typer(evals_app, name="evals")
 
 HOSTED_PORT = 8080
 SERVE_PORT = 8081
@@ -64,7 +66,7 @@ def _as_ctrl_c(signum: int, frame: object) -> None:
 def _startup(ctx: typer.Context) -> None:
     # Without it `systemctl --user` reaches nothing, and chat could be neither stopped nor started.
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    if ctx.invoked_subcommand == "tbench":  # has its own signals, and must not try the GPU lock it is about to take
+    if ctx.invoked_subcommand in ("tbench", "evals"):  # they have their own signals, and must not try the GPU lock it is about to take
         return
     # A model server runs in its own process group, so it outlives a lab that dies without stopping it, and chat could
     # not start again beside it.
@@ -314,8 +316,46 @@ def bench(
     typer.echo(f"\nrun saved: {rd.path}\npublish with: lab publish {rd.path.name}")
 
 
-# -- tbench ------------------------------------------------------------------
+# -- unattended benchmarks ---------------------------------------------------
 QUEUE_BUSY = 75  # EX_TEMPFAIL; the unit takes it for a clean end, since the queue that holds the lock does the work
+
+
+@tbench_app.callback()
+def _tbench() -> None:
+    from lab.evals import state
+
+    state.group = "tbench"
+
+
+@evals_app.callback()
+def _evals() -> None:
+    from lab.evals import state
+
+    state.group = "evals"
+
+
+def _write_plan(bench: str, name: str, refs: list[str], rounds: int, tasks: str | None, trial: int = 0) -> None:
+    from lab.evals import state
+    from lab.evals.benches import BENCHES
+    from lab.evals.records import Plan
+
+    if bench not in BENCHES:
+        _fail(f"no benchmark {bench!r}, only {', '.join(BENCHES)}")
+    for ref in refs:
+        catalog.load_config(ref)
+    suite = BENCHES[bench].suite()
+    if tasks:
+        wanted = set(tasks.split(","))
+        if unknown := wanted - {t.id for t in suite.tasks}:
+            _fail(f"not in {suite.key}: {', '.join(sorted(unknown))}")
+        suite = suite.model_copy(update={"tasks": tuple(t for t in suite.tasks if t.id in wanted)})
+    if len(set(refs)) < len(refs):
+        _fail("a model is named twice")
+    try:
+        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=suite, bench=bench, trial=trial))
+    except state.StateError as e:
+        _fail(str(e))
+    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(suite.tasks)} tasks\nstart it with: sudo systemctl start lab-{state.group}")
 
 
 @tbench_app.command("plan")
@@ -326,28 +366,25 @@ def tbench_plan(
     tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
 ) -> None:
     """Write a plan, which never changes, and make it the one that `run` and the service work on."""
-    from lab.evals import state
-    from lab.evals.records import Plan, Suite
+    _write_plan("terminal-bench", name, refs, rounds, tasks)
 
-    for ref in refs:
-        catalog.load_config(ref)
-    suite = Suite.model_validate_json((paths.SUBSETS / "terminal-bench-2.1.json").read_text())
-    if tasks:
-        wanted = set(tasks.split(","))
-        if unknown := wanted - {t.id for t in suite.tasks}:
-            _fail(f"not in {suite.key}: {', '.join(sorted(unknown))}")
-        suite = suite.model_copy(update={"tasks": tuple(t for t in suite.tasks if t.id in wanted)})
-    if len(set(refs)) < len(refs):
-        _fail("a model is named twice")
-    try:
-        home = state.write_plan(Plan(name=name, refs=tuple(refs), rounds=rounds, suite=suite))
-    except state.StateError as e:
-        _fail(str(e))
-    typer.echo(f"{home}: {len(refs)} models, {rounds} rounds, {len(suite.tasks)} tasks\nstart it with: sudo systemctl start lab-tbench")
+
+@evals_app.command("plan")
+def evals_plan(
+    benchmark: str,
+    name: str,
+    refs: list[str],
+    rounds: int = typer.Option(1, min=1),
+    trial: int = typer.Option(10, min=0, help="Tasks every model does first. The queue stops there if they went badly"),
+    tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
+) -> None:
+    """Write a plan, which never changes, and make it the one that `run` and the service work on."""
+    _write_plan(benchmark, name, refs, rounds, tasks, trial)
 
 
 @tbench_app.command("run")
-def tbench_run(
+@evals_app.command("run")
+def queue_run(
     reopen: bool = typer.Option(False, help="Go on with a queue that has ended, for example because it gave up"),
 ) -> None:
     """Work through the current plan until it is done, then bring chat back. Safe to stop, kill and start again at any point.
@@ -375,12 +412,13 @@ def _read_queue(name: str | None):
     except state.StateError as e:
         _fail(str(e))
     if home is None:
-        _fail("nothing is planned (`lab tbench plan`)")
+        _fail(f"nothing is planned (`lab {state.group} plan`)")
     return state.load_plan(home), state.read_events(home)
 
 
 @tbench_app.command("status")
-def tbench_status(name: str | None = typer.Argument(None)) -> None:
+@evals_app.command("status")
+def queue_status(name: str | None = typer.Argument(None)) -> None:
     """Where the queue stands. Reads files only, so it is safe at any time."""
     from lab.evals import state
     from lab.evals.report import status_text
@@ -392,15 +430,17 @@ def tbench_status(name: str | None = typer.Argument(None)) -> None:
 
 
 @tbench_app.command("report")
-def tbench_report(name: str | None = typer.Argument(None)) -> None:
-    """The ranking so far: tasks solved, timeouts and minutes per task."""
+@evals_app.command("report")
+def queue_report(name: str | None = typer.Argument(None)) -> None:
+    """The ranking so far: tasks solved, tries that used up the limit and minutes per task."""
     from lab.evals.report import report_text
 
     typer.echo(report_text(*_read_queue(name)))
 
 
 @tbench_app.command("finish")
-def tbench_finish(name: str | None = typer.Argument(None)) -> None:
+@evals_app.command("finish")
+def queue_finish(name: str | None = typer.Argument(None)) -> None:
     """Complete the run records of a queue that has ended, so that `lab publish` can send them. Publishes nothing."""
     from lab.evals import state
     from lab.evals.finish import NotFinished, finish
