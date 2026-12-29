@@ -73,7 +73,7 @@ export const Methodology = (props: Hardware) => (
       <li><strong>All 100 puzzles, one try each,</strong> through Epoch's own code. A move counts only if it is the puzzle's solution. No AI judges anything.</li>
       <li>
         <strong>48,000 tokens for a puzzle,</strong> thinking included. A model that has used them up must name its move
-        at once. Epoch allows 1,000,000, which would take weeks on this card. The limit is what fits the smallest context
+        at once. Epoch allows 1,000,000, which could take weeks on this card. The limit is what fits the smallest context
         window of the three models, so that all of them get the same.
       </li>
       <li><strong>Thinking at the highest setting,</strong> as for coding, except for that last forced move.</li>
