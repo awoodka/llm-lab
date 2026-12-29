@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from lab.tbench.records import BootFailed, Event, Graded, Plan, QueueEnded, Reopened, SetupFailed, TaskSpec, TryEnded, TryStarted
+from lab.evals.records import BootFailed, Event, Graded, Plan, QueueEnded, Reopened, SetupFailed, TaskSpec, TryEnded, TryStarted
 
 #: Setup failures that exclude an attempt.
 SETUP_FAILURES = 3

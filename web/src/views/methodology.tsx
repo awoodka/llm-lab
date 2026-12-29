@@ -4,7 +4,7 @@ import type { Hardware } from '../queries.ts';
 /**
  * "How it's measured". Keep in step with the lab code: lab/src/lab/bench/http_chat.py (chat benchmark),
  * lab/src/lab/telemetry.py (sampling, throttle bits), lab/src/lab/gpu/hosted.py (clean start),
- * lab/src/lab/catalog.py (config hash), lab/src/lab/tbench (coding tasks), web/src/scoring.ts (which leads are clear).
+ * lab/src/lab/catalog.py (config hash), lab/src/lab/evals (coding tasks), web/src/scoring.ts (which leads are clear).
  */
 export const Methodology = (props: Hardware) => (
   <article class="prose">

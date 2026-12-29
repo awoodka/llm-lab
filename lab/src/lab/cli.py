@@ -326,8 +326,8 @@ def tbench_plan(
     tasks: str | None = typer.Option(None, help="Comma-separated task ids, for a rehearsal (default: the whole suite)"),
 ) -> None:
     """Write a plan, which never changes, and make it the one that `run` and the service work on."""
-    from lab.tbench import state
-    from lab.tbench.records import Plan, Suite
+    from lab.evals import state
+    from lab.evals.records import Plan, Suite
 
     for ref in refs:
         catalog.load_config(ref)
@@ -354,8 +354,8 @@ def tbench_run(
 
     The current plan is the last one `plan` wrote or was given again. The service runs the same one.
     """
-    from lab.tbench import state
-    from lab.tbench.queue import run_queue
+    from lab.evals import state
+    from lab.evals.queue import run_queue
 
     try:
         code = run_queue(reopen=reopen)
@@ -368,7 +368,7 @@ def tbench_run(
 
 
 def _read_queue(name: str | None):
-    from lab.tbench import state
+    from lab.evals import state
 
     try:
         home = state.plan_dir(name)
@@ -382,8 +382,8 @@ def _read_queue(name: str | None):
 @tbench_app.command("status")
 def tbench_status(name: str | None = typer.Argument(None)) -> None:
     """Where the queue stands. Reads files only, so it is safe at any time."""
-    from lab.tbench import state
-    from lab.tbench.report import status_text
+    from lab.evals import state
+    from lab.evals.report import status_text
 
     plan, events = _read_queue(name)
     typer.echo(status_text(plan, events, state.running_pid(plan.name)))
@@ -394,7 +394,7 @@ def tbench_status(name: str | None = typer.Argument(None)) -> None:
 @tbench_app.command("report")
 def tbench_report(name: str | None = typer.Argument(None)) -> None:
     """The ranking so far: tasks solved, timeouts and minutes per task."""
-    from lab.tbench.report import report_text
+    from lab.evals.report import report_text
 
     typer.echo(report_text(*_read_queue(name)))
 
@@ -402,8 +402,8 @@ def tbench_report(name: str | None = typer.Argument(None)) -> None:
 @tbench_app.command("finish")
 def tbench_finish(name: str | None = typer.Argument(None)) -> None:
     """Complete the run records of a queue that has ended, so that `lab publish` can send them. Publishes nothing."""
-    from lab.tbench import state
-    from lab.tbench.finish import NotFinished, finish
+    from lab.evals import state
+    from lab.evals.finish import NotFinished, finish
 
     plan, events = _read_queue(name)
     try:

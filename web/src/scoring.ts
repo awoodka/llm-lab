@@ -22,7 +22,7 @@ function resampledTotals(perTask: number[]): [total: number, chance: number][] {
 /**
  * Whether `a` is clearly better than `b`: both hold the share of rounds that solved each task, in the same task order.
  * The 95% holds for all the pairs that `models` models make, so the more there are, the surer each pair has to be. The
- * lab's own report always uses the level for three models, CONFIDENCE in lab/src/lab/tbench/report.py.
+ * lab's own report always uses the level for three models, CONFIDENCE in lab/src/lab/evals/report.py.
  */
 export function beats(a: number[], b: number[], models: number): boolean {
   const pairs = (models * (models - 1)) / 2;

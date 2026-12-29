@@ -5,8 +5,8 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from lab.tbench.position import Position, RunTask, Step
-from lab.tbench.records import Event, Graded, Plan, TryEnded, TryStarted
+from lab.evals.position import Position, RunTask, Step
+from lab.evals.records import Event, Graded, Plan, TryEnded, TryStarted
 
 #: Fewer shared tasks than this is not the benchmark any more.
 MIN_SHARED_TASKS = 38

@@ -3,8 +3,8 @@
 import pytest
 from test_tbench_position import AT, PASS, Log, plan
 
-from lab.tbench.records import Graded, QueueEnded, Usage
-from lab.tbench.report import beats, report_text
+from lab.evals.records import Graded, QueueEnded, Usage
+from lab.evals.report import beats, report_text
 
 FAIL = Graded(passed=False, timed_out=True, work_s=900, grade_s=5, usage=Usage())
 

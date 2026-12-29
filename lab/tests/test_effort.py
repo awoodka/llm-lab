@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from lab import catalog
-from lab.tbench.effort import EffortError, check_xhigh
+from lab.evals.effort import EffortError, check_xhigh
 
 QWENS = ["qwen3.8-27b-w4a16-autoround-fast", "qwen4-35b-a3b-nvfp4-hyperqwen"]
 GLIMMER = "glimmer-1.5-30b-int4-turbo"

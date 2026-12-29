@@ -12,7 +12,7 @@ from pathlib import Path
 
 from lab import paths
 from lab.catalog import SLUG_RE
-from lab.tbench.records import EVENT, Event, Plan
+from lab.evals.records import EVENT, Event, Plan
 
 
 class StateError(RuntimeError):

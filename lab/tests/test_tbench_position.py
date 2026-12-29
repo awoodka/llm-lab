@@ -4,8 +4,8 @@ import random
 
 import pytest
 
-from lab.tbench.position import Finished, Position, RunTask, Step
-from lab.tbench.records import (
+from lab.evals.position import Finished, Position, RunTask, Step
+from lab.evals.records import (
     BootFailed,
     Event,
     Graded,

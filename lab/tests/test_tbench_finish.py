@@ -10,8 +10,8 @@ from test_tbench_report import play
 from lab.publish import payload
 from lab.schema import canonical_hash
 from lab.store import RunDir
-from lab.tbench.finish import NotFinished, finish
-from lab.tbench.records import QueueEnded
+from lab.evals.finish import NotFinished, finish
+from lab.evals.records import QueueEnded
 
 RAW = {"versions": {"harbor": "0.31.0"}, "props": {"sampling": {"top_k": 20}, "served_model": "x"}, "boots": [{"at": AT}], "effort_marker": "xhigh"}
 

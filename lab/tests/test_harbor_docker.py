@@ -18,8 +18,8 @@ import pytest
 from lab import paths
 from lab.catalog import VllmParams
 from lab.engines.vllm import VllmDialect
-from lab.tbench import harbor
-from lab.tbench.records import Graded, SetupFailed, Suite
+from lab.evals import harbor
+from lab.evals.records import Graded, SetupFailed, Suite
 
 pytestmark = pytest.mark.docker
 

@@ -14,7 +14,7 @@ from tbench_world import World
 from test_harbor_docker import DOCKER_LOCK
 from test_harbor_docker import ours as trials_on_this_machine
 
-from lab.tbench import harbor
+from lab.evals import harbor
 
 
 @pytest.fixture

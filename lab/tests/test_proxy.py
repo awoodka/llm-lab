@@ -14,7 +14,7 @@ import pytest
 
 from lab.catalog import VllmParams
 from lab.engines.vllm import VllmDialect
-from lab.tbench.proxy import CAP_TOKENS, AgentProxy
+from lab.evals.proxy import CAP_TOKENS, AgentProxy
 
 CTX = 65536
 

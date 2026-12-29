@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 from lab.engines.base import ServerDialect
-from lab.tbench.records import Usage
+from lab.evals.records import Usage
 
 #: How many tokens one answer may use. Fixed, to keep quality and speed apart: a faster config answers sooner, never longer.
 CAP_TOKENS = 32768

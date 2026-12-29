@@ -1,7 +1,7 @@
 """What the queue knows, as data.
 
 A `Plan` never changes once written. Everything that happens is appended to an event log, and the queue's
-position is worked out from the two (lab.tbench.position), so a crash or a reboot loses at most the task that
+position is worked out from the two (lab.evals.position), so a crash or a reboot loses at most the task that
 was running.
 """
 

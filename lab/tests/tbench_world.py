@@ -223,8 +223,8 @@ def main() -> None:
     from lab.engines.vllm import VllmDialect
     from lab.gpu import hosted
     from lab.schema import EngineBuild
-    from lab.tbench import harbor, queue, session
-    from lab.tbench.records import Graded, SetupFailed, Usage
+    from lab.evals import harbor, queue, session
+    from lab.evals.records import Graded, SetupFailed, Usage
 
     class Engine:
         name, boot_timeout_s, server_log_name = "vllm", 10, "server.log"

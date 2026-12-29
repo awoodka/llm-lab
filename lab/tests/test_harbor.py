@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from lab.tbench import harbor
-from lab.tbench.records import Graded, SetupFailed, TaskSpec
+from lab.evals import harbor
+from lab.evals.records import Graded, SetupFailed, TaskSpec
 from test_proxy import FakeServer
 from test_proxy import dialect as dialect  # noqa: PLC0414 - a fixture
 

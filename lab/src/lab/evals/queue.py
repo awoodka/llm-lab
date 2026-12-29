@@ -24,11 +24,11 @@ from lab.gpu import hosted
 from lab.gpu.hosted import GpuBusy, exclusive_gpu
 from lab.gpu.lock import LockBusy
 from lab.gpu.power import PowerLimitTooHigh
-from lab.tbench import harbor, interrupt, state
-from lab.tbench.interrupt import deferred
-from lab.tbench.position import Position, RunTask, Step
-from lab.tbench.records import BootFailed, Event, QueueEnded, Reopened, SetupFailed, TryEnded, TryStarted
-from lab.tbench.session import BootError, Session, check_port_free, serve, stop_orphans
+from lab.evals import harbor, interrupt, state
+from lab.evals.interrupt import deferred
+from lab.evals.position import Position, RunTask, Step
+from lab.evals.records import BootFailed, Event, QueueEnded, Reopened, SetupFailed, TryEnded, TryStarted
+from lab.evals.session import BootError, Session, check_port_free, serve, stop_orphans
 
 RETRY_S = 600.0
 GIVE_UP_S = 12 * 3600.0

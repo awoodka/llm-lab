@@ -21,11 +21,11 @@ from lab.catalog import ConfigSpec, ModelSpec
 from lab.engines.base import Engine, ServerDialect, get_engine
 from lab.engines.process import ServerProcess
 from lab.store import RunDir
-from lab.tbench import harbor, state
-from lab.tbench.effort import check_xhigh
-from lab.tbench.interrupt import deferred
-from lab.tbench.proxy import CAP_TOKENS
-from lab.tbench.records import Plan
+from lab.evals import harbor, state
+from lab.evals.effort import check_xhigh
+from lab.evals.interrupt import deferred
+from lab.evals.proxy import CAP_TOKENS
+from lab.evals.records import Plan
 from lab.telemetry import Telemetry
 
 TIER = "terminal-bench"

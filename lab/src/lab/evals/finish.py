@@ -11,10 +11,10 @@ from pathlib import Path
 
 from lab.schema import SCHEMA_VERSION, EvalResult, TaskAttempt
 from lab.store import RunDir
-from lab.tbench import state
-from lab.tbench.position import Position, Step
-from lab.tbench.records import Event, Graded, Plan, TaskSpec
-from lab.tbench.report import MIN_SHARED_TASKS, shared_tasks
+from lab.evals import state
+from lab.evals.position import Position, Step
+from lab.evals.records import Event, Graded, Plan, TaskSpec
+from lab.evals.report import MIN_SHARED_TASKS, shared_tasks
 from lab.telemetry import THROTTLE_BITS
 
 TELEMETRY_KEYS = ("power_w", "vram_mb", "temp_c", "util")

@@ -21,8 +21,8 @@ import httpx
 
 from lab.engines.base import ServerDialect
 from lab.engines.process import ServerProcess
-from lab.tbench.proxy import CAP_TOKENS, AgentProxy
-from lab.tbench.records import Graded, Outcome, SetupFailed, TaskSpec
+from lab.evals.proxy import CAP_TOKENS, AgentProxy
+from lab.evals.records import Graded, Outcome, SetupFailed, TaskSpec
 
 TBENCH = Path.home() / "tbench"
 HARBOR = TBENCH / "harbor-venv/bin/harbor"
