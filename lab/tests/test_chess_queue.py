@@ -49,7 +49,10 @@ def test_a_trial_that_went_badly_stops_the_queue_until_someone_accepts_it(world,
     assert {n for _, n in order(world)} == {1, 2}, "a reboot does not go on by itself"
     assert "trial_failed" in world.lab("evals", "status").stdout
     world.behave()
-    assert world.lab("evals", "run", "--reopen").returncode == 0
+    reopened = world.lab("evals", "reopen")
+    assert reopened.returncode == 0 and "sudo systemctl start lab-evals" in reopened.stdout, reopened.stderr
+    assert world.lab("evals", "reopen").returncode == 1, "nothing left to reopen"
+    assert world.lab("evals", "run").returncode == 0
     assert {("a", 3), ("b", 3)} <= set(order(world))
     assert_over(world)
 
@@ -67,6 +70,28 @@ def test_a_model_that_fails_its_preflight_gives_chat_back(world):
     assert world.lab("evals", "run").returncode == 0
     assert_over(world, "trial_failed")
     assert world.events[-1]["detail"] == "preflight failed: a/c: named no move" and world.tries() == []
+
+    (world.home / "preflight-fails").unlink()
+    (world.home / "preflights").unlink(missing_ok=True)
+    assert world.lab("evals", "reopen").returncode == 0 and world.lab("evals", "run").returncode == 0
+    assert preflights(world) == ["a/c", "b/c"], "reopening skips no model's preflight"
+    assert order(world) == [("a", 1), ("b", 1), ("a", 2), ("b", 2)], "nor the trial"
+    assert_over(world)
+
+
+def test_a_fault_of_the_machine_ends_the_queue_before_it_uses_up_the_puzzles(world):
+    world.plan_chess(["a"], puzzles=9, trial=1)
+    world.behave(**{f"puzzle-{n:03}": "raise" for n in range(2, 10)})
+    assert world.lab("evals", "run").returncode == 0
+    assert_over(world, "gave_up")
+    assert world.events[-1]["detail"] == "5 tasks in a row failed, and not because of the model"
+    assert order(world) == [("a", n) for n in range(1, 7)]
+    status = world.lab("evals", "status").stdout.splitlines()
+    assert status[-1].split()[:9] == ["1", "a/c", "1", "of", "9", "1", "0", "0", "5"], "five retries on show"
+
+    world.behave()
+    assert world.lab("evals", "reopen").returncode == 0 and world.lab("evals", "run").returncode == 0
+    assert_over(world)
 
 
 def test_a_model_that_never_boots_stops_the_trial(world):

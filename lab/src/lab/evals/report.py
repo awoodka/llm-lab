@@ -128,16 +128,16 @@ def status_text(plan: Plan, events: Sequence[Event], pid: int | None) -> str:
         lines.append(f"left: about {left:.1f} h, so until {datetime.now().astimezone() + timedelta(hours=left):%a %H:%M}")
     if plan.trial:
         lines.append(f"trial: {'passed' if position.trial_passed else f'the first {plan.trial} tasks of each model come first'}")
-    rows = [("round", "model", "done", "solved", "at the limit", "errors", "excluded", "min/task", "")]
+    rows = [("round", "model", "done", "solved", "at the limit", "errors", "retries", "excluded", "min/task", "")]
     for step in position.steps:
         attempts = [position.attempts[step, t.id] for t in plan.suite.tasks]
         graded = _graded_in(position, step)
         strikes = position.health[step.ref].strikes
         rows.append((str(step.round), step.ref, f"{position.done_in(step)} of {len(attempts)}", str(sum(g.passed for g in graded)),
                      str(sum(g.timed_out for g in graded)), str(sum(g.error_type is not None for g in graded)),
-                     str(sum(a.excluded for a in attempts)), f"{statistics.fmean(g.work_s for g in graded) / 60:.1f}" if graded else "",
+                     str(sum(a.setup_failures for a in attempts)), str(sum(a.excluded for a in attempts)), f"{statistics.fmean(g.work_s for g in graded) / 60:.1f}" if graded else "",
                      f"{strikes} strike" if strikes else ""))
-    rows += [("-", ref, "did not finish", *[""] * 6) for ref in position.failed]
+    rows += [("-", ref, "did not finish", *[""] * 7) for ref in position.failed]
     return "\n".join([*lines, "", *_table(rows)])
 
 

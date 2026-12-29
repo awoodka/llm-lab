@@ -29,6 +29,8 @@ TRIES = 5
 #: In a row, for one strike.
 BOOT_FAILURES = 2
 CRASHED_TASKS = 3
+#: Different tasks in a row that something other than the model spoiled, after which the rest would only be used up too.
+SPOILED_TASKS = 5
 #: The first sends a model to the back of the queue, the last drops it.
 STRIKES = 2
 
@@ -90,14 +92,19 @@ class Position:
         self.health = {ref: Health() for ref in plan.refs}
         self.ended: QueueEnded | None = None
         self.trial_passed = plan.trial == 0
+        #: The tasks in a row whose first failure was not the model server's.
+        self.spoiled: list[str] = []
         for event in events:
             self.apply(event)
 
     def apply(self, event: Event) -> None:
         match event:
             case Reopened():
-                self.trial_passed |= self.ended is not None and self.ended.reason == "trial_failed"
+                # That accepts the trial as it went. One that ended before every model had its turn goes on instead.
+                if self.ended and self.ended.reason == "trial_failed" and not self._trial_left:
+                    self.trial_passed = True
                 self.ended = None
+                self.spoiled.clear()
             case TrialPassed():
                 self.trial_passed = True
             case QueueEnded():
@@ -111,6 +118,7 @@ class Position:
                 self.attempts[Step(event.round, ref), event.task].tries += 1
             case TryEnded(ref=ref, outcome=Graded() as graded):
                 self.health[ref].crashed.clear()
+                self.spoiled.clear()
                 self.attempts[Step(event.round, ref), event.task].graded = graded
             case TryEnded(outcome=SetupFailed(cause="interrupted")):
                 pass  # counted when it started, like a try that a crash left without an end
@@ -120,6 +128,8 @@ class Position:
                 crashed = self.health[ref].crashed
                 if cause != "model_server":
                     crashed.clear()
+                    if attempt.setup_failures == 1:
+                        self.spoiled.append(event.task)
                 # Tasks to be tried again end up next to each other, so only a task's first failure can tell a model that
                 # crashes on everything from a few tasks that crash it.
                 elif attempt.setup_failures == 1:
@@ -139,12 +149,19 @@ class Position:
         if self.ended:
             return self.ended
         if not self.trial_passed:
-            return self._first_left([s for s in self.steps if s.round == 1], self.trial_tasks) or TrialOver()
+            return self._trial_left or TrialOver()
         return self._first_left(self.steps, self.plan.suite.tasks) or Finished()
 
     @property
     def trial_tasks(self) -> tuple[Task, ...]:
         return self.plan.suite.tasks[: self.plan.trial]
+
+    @property
+    def _trial_left(self) -> RunTask | None:
+        return self._first_left([s for s in self.steps if s.round == 1], self.trial_tasks)
+
+    def has_graded(self, ref: str) -> bool:
+        return any(a.graded for (step, _), a in self.attempts.items() if step.ref == ref)
 
     def _first_left(self, steps: Iterable[Step], tasks: Iterable[Task]) -> RunTask | None:
         for step in steps:

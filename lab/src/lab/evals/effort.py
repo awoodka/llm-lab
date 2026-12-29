@@ -1,4 +1,4 @@
-"""Proof that a model is thinking at `xhigh`: the words its chat template writes, read back from a prompt the live
+"""How hard a model thinks. First, proof that it is at `xhigh`: the words its chat template writes, read back from a prompt the live
 server built. Asking for `xhigh` proves nothing, since a server can drop a template argument without an error."""
 
 from typing import Any
@@ -12,6 +12,13 @@ MARKERS = {
     "qwen3.8-27b": "Reasoning effort is set to xhigh.",
     "qwen4-35b-a3b": "Reasoning effort is set to xhigh.",
     "muse-glimmer-1.5-30b": "Reasoning strength: 512.",
+}
+#: base model -> the template arguments for the least thinking it can do. Muse Glimmer has no "off". For the Qwens "low" is
+#: not enough: told to stop thinking and answer, Qwen3.8 thought for another 12,000 tokens at it.
+LEAST: dict[str, dict[str, Any]] = {
+    "qwen3.8-27b": {"enable_thinking": False},
+    "qwen4-35b-a3b": {"enable_thinking": False, "reasoning_effort": "off"},
+    "muse-glimmer-1.5-30b": {"reasoning_effort": "low"},
 }
 MESSAGES = [{"role": "user", "content": "Say ok."}]
 

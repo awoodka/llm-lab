@@ -76,7 +76,10 @@ export const Methodology = (props: Hardware) => (
         at once. Epoch allows 1,000,000, which could take weeks on this card. The limit is what fits the smallest context
         window of the three models, so that all of them get the same.
       </li>
-      <li><strong>Thinking at the highest setting,</strong> as for coding, except for that last forced move.</li>
+      <li>
+        <strong>Thinking at the highest setting,</strong> as for coding. Only the forced move gets the least thinking a model
+        allows, as in Epoch's own runs. For the Qwen models that is none, and for Muse Glimmer a little.
+      </li>
       <li>A wrong move, an impossible one or none at all is the model's own result. If the model's server crashed, the puzzle runs again.</li>
       <li>
         <strong>Published scores are from Epoch AI.</strong> They are there for scale, and are not ranked with the ones

@@ -216,3 +216,10 @@ def test_reopening_accepts_a_failed_trial_but_not_one_that_never_ended(reason, a
     log.try_ends(PASS)
     log.events += [QueueEnded(at=AT, reason=reason), Reopened(at=AT)]
     assert isinstance(log.next, RunTask if accepted else TrialOver)
+
+
+def test_reopening_after_a_trial_that_was_cut_short_goes_on_with_the_trial():
+    log = Log(plan("ab", tasks=2).model_copy(update={"trial": 1}))
+    log.try_ends(PASS)
+    log.events += [QueueEnded(at=AT, reason="trial_failed", detail="preflight failed: b"), Reopened(at=AT)]
+    assert log.try_ends(PASS)[:3] == ("b", 1, "t1") and isinstance(log.next, TrialOver)

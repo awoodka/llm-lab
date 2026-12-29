@@ -6,7 +6,7 @@ The agent talks to it and never to the server, so every model is asked the same 
   so what runs is what the config was launched with.
 - **Every answer gets the same cap**, thinking included, or the context that is left if that is less. A benchmark can
   instead give a whole try `total_tokens`. Then the one request that forces a tool call is the final answer: it gets
-  `FINAL_TOKENS` of its own, and little thinking, since the time for that is over.
+  `FINAL_TOKENS` of its own, and `final_template`, which should ask for the least thinking the model can do.
 - **A try shares no prompt cache with another**, so its time isn't shortened by work that was done before it.
 - **A request that the agent gives up on stops the model.** The connection to the server is closed with it, so an answer
   nobody waits for doesn't keep the GPU busy into the next task.
@@ -33,7 +33,6 @@ from lab.evals.records import Usage
 CAP_TOKENS = 32768
 #: For the answer a model must give when it has used up its try's total.
 FINAL_TOKENS = 16_000
-FINAL_EFFORT = {"reasoning_effort": "low"}
 #: Dropped along with the dialect's sampling fields. The proxy sets the answer's size itself, and a template argument
 #: can change how hard the model thinks.
 DROPPED_FIELDS = frozenset({"max_tokens", "max_completion_tokens", "n_predict", "min_tokens", "chat_template_kwargs"})
@@ -55,7 +54,7 @@ class AgentProxy(ThreadingHTTPServer):
     """
 
     def __init__(self, upstream: str, dialect: ServerDialect, ctx: int, *, trial: str, log: Path, replies: Path,
-                 total_tokens: int | None = None):
+                 total_tokens: int | None = None, final_template: dict[str, Any] | None = None):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.base_url = f"http://127.0.0.1:{self.server_port}/v1"
         self.upstream = upstream
@@ -63,6 +62,7 @@ class AgentProxy(ThreadingHTTPServer):
         self.ctx = ctx
         self.trial = trial
         self.total_tokens = total_tokens
+        self.final_template = final_template or {}
         self.client = httpx.Client(timeout=UPSTREAM_TIMEOUT)
         #: The log entry of each request, in the order they ended.
         self.entries: list[dict[str, Any]] = []
@@ -147,7 +147,7 @@ class _Handler(BaseHTTPRequestHandler):
         dropped = dialect.sampling_fields | DROPPED_FIELDS
         body = {k: v for k, v in asked.items() if k not in dropped}
         if proxy.is_final(body):
-            body["chat_template_kwargs"] = FINAL_EFFORT
+            body["chat_template_kwargs"] = proxy.final_template
         entry: dict[str, Any] = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": proxy.trial}
 
         def record(reply: Any = None, **outcome: Any) -> None:

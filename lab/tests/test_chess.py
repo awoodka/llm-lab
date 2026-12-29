@@ -11,13 +11,14 @@ import pytest
 from lab.catalog import VllmParams
 from lab.engines.vllm import VllmDialect
 from lab.evals import chess
-from lab.evals.proxy import FINAL_TOKENS
+from lab.evals.proxy import FINAL_TOKENS, AgentProxy
 from lab.evals.records import Graded, SetupFailed
 
 pytestmark = pytest.mark.skipif(not chess._bin("inspect").exists(), reason="Epoch's puzzles are not installed")
 PUZZLE = chess.suite().tasks[0]
 RIGHT, WRONG = "d4d3", "d4d5"
 LIMIT = 6000
+REF = "qwen3.8-27b-w4a16-autoround-fast/64k-dflash2"
 
 
 def move(answer: str, tokens: int = 50) -> dict:
@@ -91,8 +92,8 @@ def serving(plays):
 def run(tmp_path, plays, *, alive=True, limit=LIMIT):
     (tmp_path / "logs").mkdir(exist_ok=True)
     with serving(plays) as model:
-        dialect = VllmDialect("a/c", tmp_path, VllmParams(launcher="s.sh", launcher_commit="abc", ctx=65536, gpu_util=0.9))
-        out = chess.run_try(PUZZLE, trial="t", run_dir=tmp_path, upstream=model.url, dialect=dialect, model_name="a/c", ctx=65536,
+        dialect = VllmDialect(REF, tmp_path, VllmParams(launcher="s.sh", launcher_commit="abc", ctx=65536, gpu_util=0.9))
+        out = chess.run_try(PUZZLE, trial="t", run_dir=tmp_path, upstream=model.url, dialect=dialect, model_name=REF, ctx=65536,
                             server_alive=lambda: alive, energy_j=lambda: 0.0, limit=limit)
     return out, model
 
@@ -103,7 +104,7 @@ def test_a_move_is_graded_by_epochs_rules(tmp_path, answer, passed):
     assert isinstance(out, Graded) and out.passed is passed and not out.timed_out and out.error_type is None
     assert out.turns == 1 and out.usage.completion_tokens == 50 and out.grade_s > 0
     (asked,) = model.asked
-    assert asked["model"] == "a/c" and asked["max_tokens"] == LIMIT and "chat_template_kwargs" not in asked
+    assert asked["model"] == REF and asked["max_tokens"] == LIMIT and "chat_template_kwargs" not in asked
 
 
 def test_a_model_at_its_limit_keeps_its_thoughts_and_must_name_a_move(tmp_path):
@@ -111,7 +112,7 @@ def test_a_model_at_its_limit_keeps_its_thoughts_and_must_name_a_move(tmp_path):
     assert isinstance(out, Graded) and out.passed and out.timed_out and out.error_type is None
     first, final = model.asked
     assert first["max_tokens"] == LIMIT and final["max_tokens"] == FINAL_TOKENS
-    assert final["tool_choice"]["function"]["name"] == "submit_answer" and final["chat_template_kwargs"] == {"reasoning_effort": "low"}
+    assert final["tool_choice"]["function"]["name"] == "submit_answer" and final["chat_template_kwargs"] == {"enable_thinking": False}
     assert any("hm hm" in (m.get("reasoning_content") or "") for m in final["messages"])
 
 
@@ -129,7 +130,29 @@ def test_no_move_at_all_is_wrong_and_says_so(tmp_path):
 def test_a_reply_the_server_cannot_read_is_the_models_own_failure(tmp_path):
     out, model = run(tmp_path, lambda body, n: (500, "The model produced output that does not match the expected format"))
     assert isinstance(out, Graded) and not out.passed and out.error_type == "MalformedReply"
-    assert len(model.asked) == 3, "after two more chances"
+    assert len(model.asked) == 1, "a second answer would be a second try"
+
+
+def test_a_server_error_is_not_the_models_failure_and_is_not_asked_again(tmp_path):
+    out, model = run(tmp_path, lambda body, n: (500, "out of memory"))
+    assert out == SetupFailed(cause="environment", error_type="InspectError") and len(model.asked) == 1
+
+
+def test_a_puzzle_whose_tokens_were_miscounted_has_no_result(tmp_path, monkeypatch):
+    """The proxy says that nothing is left while Inspect still counts some, so nobody asks the model for its move."""
+    monkeypatch.setattr(AgentProxy, "allowance", lambda self, body, prompt_tokens: 0 if self.entries else 500)
+    out, _ = run(tmp_path, lambda body, n: talk())
+    assert out == SetupFailed(cause="environment", error_type="TokensMiscounted")
+
+
+def test_a_puzzle_needs_no_internet(tmp_path, monkeypatch):
+    for name in ("http_proxy", "https_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setattr(chess, "KEPT_ENV", (*chess.KEPT_ENV, "http_proxy", "https_proxy", "no_proxy"))
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    assert chess._grader_works()
+    out, _ = run(tmp_path, lambda body, n: move(RIGHT))
+    assert isinstance(out, Graded) and out.passed
 
 
 @pytest.mark.parametrize("alive", [True, False])
@@ -150,10 +173,10 @@ def test_the_grader_check_passes_on_the_pinned_puzzles():
 
 
 class Session:
-    ref = "a/c"
+    ref = REF
 
     def __init__(self, path, url):
-        self.url, self.dialect = url, VllmDialect("a/c", path, VllmParams(launcher="s.sh", launcher_commit="abc", ctx=65536, gpu_util=0.9))
+        self.url, self.dialect = url, VllmDialect(REF, path, VllmParams(launcher="s.sh", launcher_commit="abc", ctx=65536, gpu_util=0.9))
         self.rd = type("Rd", (), {"path": path})
         self.cfg = type("Cfg", (), {"params": self.dialect.params})
         self.telemetry = type("T", (), {"energy_j": staticmethod(lambda: 0.0)})

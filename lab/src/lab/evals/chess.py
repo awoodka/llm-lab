@@ -13,8 +13,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lab import catalog
 from lab.engines.base import ServerDialect
 from lab.engines.process import ServerProcess
+from lab.evals import effort
 from lab.evals.harbor import KEPT_ENV, answers
 from lab.evals.proxy import FINAL_TOKENS, AgentProxy
 from lab.evals.records import Graded, Outcome, Plan, SetupFailed, Suite, Task
@@ -38,6 +40,11 @@ DEADLINE_S = 1800.0
 #: Enough for the first thoughts and too little to finish them, which is the point of the preflight.
 PREFLIGHT_TOKENS = 1_500
 PREFLIGHT_TRIES = 3
+#: Two short answers. Long hangs here would add up to more than the service's watchdog allows.
+PREFLIGHT_DEADLINE_S = 300.0
+#: Inspect counts tokens before every request, with a table it downloads. By default that is kept in /tmp, which a reboot
+#: empties, and then no puzzle could start without the internet.
+TOKEN_TABLES = CHECKOUT / ".venv/tiktoken"
 
 REASON = "Chess puzzles "
 HARNESS = "inspect"
@@ -89,7 +96,7 @@ def _pinned() -> bool:
 
 
 def _grader_works() -> bool:
-    """Epoch's grader passes every known answer and no wrong one."""
+    """Epoch's grader passes every known answer and no wrong one, and Inspect can count tokens."""
     return _run([str(_bin("python")), str(GRADER_CHECK)], timeout_s=120) == f"{PUZZLES} {PUZZLES} 0"
 
 
@@ -100,7 +107,7 @@ def preflight(session: "Session") -> None:
         trial = f"chess-preflight-{time.strftime('%Y%m%dT%H%M%S')}-{n}"
         outcome = run_try(suite().tasks[0], trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect,
                           model_name=session.ref, ctx=session.cfg.params.ctx, server_alive=session.alive,
-                          energy_j=session.telemetry.energy_j, limit=PREFLIGHT_TOKENS)
+                          energy_j=session.telemetry.energy_j, limit=PREFLIGHT_TOKENS, deadline_s=PREFLIGHT_DEADLINE_S)
         if (problem := _preflight_problem(outcome, session.rd.path / "trials" / trial)) is None:
             return
         print(f"{session.ref} preflight {n + 1}: {problem}", flush=True)
@@ -122,35 +129,38 @@ def _preflight_problem(outcome: Outcome, trial_dir: Path) -> str | None:
 
 # -- one puzzle ----------------------------------------------------------------------------------
 def run_try(task: Task, *, trial: str, run_dir: Path, upstream: str, dialect: ServerDialect, model_name: str, ctx: int,
-            server_alive: Callable[[], bool], energy_j: Callable[[], float], limit: int = LIMIT_TOKENS) -> Outcome:
+            server_alive: Callable[[], bool], energy_j: Callable[[], float], limit: int = LIMIT_TOKENS, deadline_s: float | None = None) -> Outcome:
     """Run one puzzle to its end and say what it was."""
     trial_dir = run_dir / "trials" / trial
     trial_dir.mkdir(parents=True)  # a second trial of the same name would read the first one's result
+    least_thinking = effort.LEAST[catalog.load_config(model_name)[0].base]
     joules = energy_j()
     with AgentProxy(upstream, dialect, ctx, trial=trial, log=run_dir / "logs/requests.jsonl", replies=trial_dir / "replies.jsonl",
-                    total_tokens=limit) as agent:
+                    total_tokens=limit, final_template=least_thinking) as agent:
         started = time.monotonic()
-        stuck = _run_inspect(task, trial_dir, agent.base_url, model_name, limit)
+        stuck = _run_inspect(task, trial_dir, agent.base_url, model_name, limit, deadline_s or DEADLINE_S)
         seconds = time.monotonic() - started
     joules = energy_j() - joules
     server_lost = agent.server_lost or not server_alive() or not answers(upstream, model_name)
     return _judge(None if stuck else _sample(trial_dir), agent, stuck=stuck, server_lost=server_lost, seconds=seconds, gpu_j=round(joules, 1))
 
 
-def _run_inspect(task: Task, trial_dir: Path, base_url: str, model_name: str, limit: int) -> bool:
+def _run_inspect(task: Task, trial_dir: Path, base_url: str, model_name: str, limit: int, deadline_s: float) -> bool:
     """Whether it had to be stopped. Its exit code says nothing that its log doesn't."""
     argv = [
         str(_bin("inspect")), "eval", f"{CHECKOUT / 'bench/task/chess_puzzles/__init__.py'}@Chess Puzzles",
         "--model", f"openai-api/lab/{model_name}", "--sample-id", str(int(task.id.rpartition("-")[2])),
         "-T", f"max_output_tokens={limit}", "-T", f"compaction_threshold_tokens={NEVER_SUMMARISE}",
         # Its client gives up on an answer after ten minutes by default, and then asks for the same one again.
-        "-M", f"client_timeout={DEADLINE_S:.0f}", "-M", "max_retries=0", "--max-retries", "2",
+        # Nor does it ask again after an error: a second answer to the same question would be a second try at the puzzle.
+        "-M", f"client_timeout={DEADLINE_S:.0f}", "-M", "max_retries=0", "--max-retries", "0",
         "--log-dir", str(trial_dir / "inspect"), "--log-format", "json", "--display", "none",
     ]
-    env = {k: os.environ[k] for k in KEPT_ENV if k in os.environ} | {"LAB_API_KEY": "none", "LAB_BASE_URL": base_url}
+    env = {k: os.environ[k] for k in KEPT_ENV if k in os.environ} | {"LAB_API_KEY": "none", "LAB_BASE_URL": base_url,
+                                                                    "TIKTOKEN_CACHE_DIR": str(TOKEN_TABLES)}
     with ServerProcess(argv, log_path=trial_dir / "inspect.log", env=env) as inspect:
         try:
-            inspect.proc.wait(DEADLINE_S)
+            inspect.proc.wait(deadline_s)
             return False
         except subprocess.TimeoutExpired:
             return True
@@ -173,6 +183,8 @@ def _judge(sample: dict[str, Any] | None, agent: AgentProxy, *, stuck: bool, ser
         return SetupFailed(cause="model_server", error_type="ServerLost")
     if stuck:
         return SetupFailed(cause="stuck")
+    if any(e.get("no_allowance") for e in agent.entries):  # Inspect thought there were tokens left, so it never asked for a move
+        return SetupFailed(cause="environment", error_type="TokensMiscounted")
     malformed = error is not None and agent.ended_malformed
     score = next(iter(((sample or {}).get("scores") or {}).values()), None)
     if not malformed and (error or score is None):
@@ -197,4 +209,5 @@ def _bin(name: str) -> Path:
 
 
 def _run(argv: list[str], timeout_s: float = 30) -> str:
-    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=timeout_s).stdout.strip()
+    env = os.environ | {"TIKTOKEN_CACHE_DIR": str(TOKEN_TABLES)}
+    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=timeout_s, env=env).stdout.strip()

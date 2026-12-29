@@ -27,7 +27,7 @@ from lab.evals import interrupt, state
 from lab.evals.benches import BENCHES, Bench, Check
 from lab.evals.chess import PreflightFailed
 from lab.evals.interrupt import deferred
-from lab.evals.position import Finished, Position, RunTask, Step, TrialOver
+from lab.evals.position import SPOILED_TASKS, Finished, Position, RunTask, Step, TrialOver
 from lab.evals.records import BootFailed, Event, Plan, QueueEnded, Reopened, SetupFailed, TrialPassed, TryEnded, TryStarted
 from lab.evals.report import trial_problems
 from lab.evals.session import BootError, Session, check_port_free, serve, stop_orphans
@@ -176,8 +176,8 @@ class Queue:
         self._starts.unlink(missing_ok=True)
 
     def _preflight(self, session: Session) -> None:
-        """What a trial proves first, once for each model."""
-        if self.position.trial_passed or session.ref in self.preflown:
+        """In a plan with a trial, what a model must show before its first task."""
+        if not self.plan.trial or session.ref in self.preflown or self.position.has_graded(session.ref):
             return
         _say(f"{session.ref}: preflight")
         try:
@@ -203,6 +203,10 @@ class Queue:
             _check(what, check)
 
     def _until_task_can_start(self, todo: RunTask, session: Session) -> None:
+        if (n := len(self.position.spoiled)) >= SPOILED_TASKS:
+            raise GaveUp(f"{n} tasks in a row failed, and not because of the model")
+        if n > 1:
+            self._wait(todo.step, NotReady("this machine", f"{n} tasks in a row failed"))
         while True:
             try:
                 for what, check in self.bench.task_checks():
@@ -267,6 +271,18 @@ def give_chat_back() -> None:
             _say(f"chat is not back yet: {e}")
         _beat()
         time.sleep(HAND_BACK_RETRY_S)
+
+
+def reopen_queue() -> bool:
+    """Let the service go on with a queue that has ended. False when it hasn't."""
+    if (home := state.plan_dir()) is None:
+        return False
+    with state.queue_lock(home.name):
+        log = state.EventLog(home)
+        if not Position(state.load_plan(home), log.events).ended:
+            return False
+        log.append(Reopened(at=now_iso()))
+        return True
 
 
 def run_queue(*, reopen: bool = False) -> int:

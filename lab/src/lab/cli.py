@@ -404,6 +404,22 @@ def queue_run(
     raise typer.Exit(code)
 
 
+@tbench_app.command("reopen")
+@evals_app.command("reopen")
+def queue_reopen() -> None:
+    """Let the service go on with a queue that has ended. After a failed trial this accepts the trial as it is."""
+    from lab.evals import state
+    from lab.evals.queue import reopen_queue
+
+    try:
+        reopened = reopen_queue()
+    except state.StateError as e:
+        _fail(str(e))
+    if not reopened:
+        _fail("the current queue has not ended")
+    typer.echo(f"go on with: sudo systemctl start lab-{state.group}")
+
+
 def _read_queue(name: str | None):
     from lab.evals import state
 

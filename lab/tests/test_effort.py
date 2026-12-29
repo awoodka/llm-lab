@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from lab import catalog
-from lab.evals.effort import EffortError, check_xhigh
+from lab.evals.effort import LEAST, MARKERS, EffortError, check_xhigh
 
 QWENS = ["qwen3.8-27b-w4a16-autoround-fast", "qwen4-35b-a3b-nvfp4-hyperqwen"]
 GLIMMER = "glimmer-1.5-30b-int4-turbo"
@@ -39,6 +39,10 @@ def test_a_qwen_passes_only_at_xhigh(slug):
     assert check_xhigh(_vllm(f"{marker} Please think carefully"), "http://x", model) == marker
     with pytest.raises(EffortError, match="set to high"):
         check_xhigh(_vllm("Reasoning effort is set to high."), "http://x", model)
+
+
+def test_every_model_that_can_be_checked_can_also_be_told_to_stop_thinking():
+    assert LEAST.keys() == MARKERS.keys()
 
 
 def test_glimmer_passes_only_at_xhigh():
