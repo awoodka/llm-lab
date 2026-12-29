@@ -1,7 +1,8 @@
 """Epoch AI's Chess Puzzles through their own task code, one puzzle per process, and whether a result is the model's.
 
-The task is Epoch's at a pinned commit, with one change: a puzzle gets `LIMIT_TOKENS` where their runs allow 1,000,000.
-A model that has used them up must name its move at once. The puzzles are read from the checkout and never copied, since
+The task is Epoch's at a pinned commit, with one change: a model may think until its own context is full (`limit`), where
+their runs allow 1,000,000 tokens and summarise along the way. Then it must name its move at once. How much context a model
+gets on this card is part of what is measured. The puzzles are read from the checkout and never copied, since
 the repository has no license.
 """
 
@@ -30,13 +31,12 @@ COMMIT = "32a4269348e7bca5515753b4ceaaf2363cbc2ef7"
 GRADER_CHECK = Path(__file__).parent / "ext/chess_grader_check.py"
 PUZZLES = 100
 
-#: Everything a model may write for one puzzle, thinking included. With the final move's `FINAL_TOKENS` and the prompt it
-#: just fits 65,536 tokens, the smallest context of the models compared, so no model ever has to summarise its thinking.
-LIMIT_TOKENS = 48_000
+#: What a puzzle's prompt and the notes between a model's replies may take of its context.
+PROMPT_TOKENS = 1_000
 #: Too many for any puzzle to reach, so Epoch's summarising never starts.
 NEVER_SUMMARISE = 1_000_000
-#: A puzzle at the full limit takes about nine minutes on the slowest model.
-DEADLINE_S = 1800.0
+#: Filling the largest context, 256k, takes about 20 minutes at the speed of a short one.
+DEADLINE_S = 3600.0
 #: Enough for the first thoughts and too little to finish them, which is the point of the preflight.
 PREFLIGHT_TOKENS = 1_500
 PREFLIGHT_TRIES = 3
@@ -61,12 +61,17 @@ def suite() -> Suite:
     return Suite(key="chess-puzzles-2.1.0", commit=COMMIT, dropped={}, tasks=tasks)
 
 
+def limit(ctx: int) -> int:
+    """Everything a model with this context may write for one puzzle, thinking included, so that its move still fits."""
+    return ctx - FINAL_TOKENS - PROMPT_TOKENS
+
+
 def trial_name(n: int, task: Task, try_n: int) -> str:
     return f"chess-r{n}-{task.id}-t{try_n}"
 
 
 def public_facts(plan: Plan) -> dict[str, Any]:
-    return {"cap": {"cap_tokens": LIMIT_TOKENS, "final_tokens": FINAL_TOKENS}, "suite": {"key": plan.suite.key, "commit": plan.suite.commit}}
+    return {"cap": {"final_tokens": FINAL_TOKENS, "prompt_tokens": PROMPT_TOKENS}, "suite": {"key": plan.suite.key, "commit": plan.suite.commit}}
 
 
 def versions() -> dict[str, str]:
@@ -107,7 +112,7 @@ def preflight(session: "Session") -> None:
         trial = f"chess-preflight-{time.strftime('%Y%m%dT%H%M%S')}-{n}"
         outcome = run_try(suite().tasks[0], trial=trial, run_dir=session.rd.path, upstream=session.url, dialect=session.dialect,
                           model_name=session.ref, ctx=session.cfg.params.ctx, server_alive=session.alive,
-                          energy_j=session.telemetry.energy_j, limit=PREFLIGHT_TOKENS, deadline_s=PREFLIGHT_DEADLINE_S)
+                          energy_j=session.telemetry.energy_j, tokens=PREFLIGHT_TOKENS, deadline_s=PREFLIGHT_DEADLINE_S)
         if (problem := _preflight_problem(outcome, session.rd.path / "trials" / trial)) is None:
             return
         print(f"{session.ref} preflight {n + 1}: {problem}", flush=True)
@@ -129,28 +134,29 @@ def _preflight_problem(outcome: Outcome, trial_dir: Path) -> str | None:
 
 # -- one puzzle ----------------------------------------------------------------------------------
 def run_try(task: Task, *, trial: str, run_dir: Path, upstream: str, dialect: ServerDialect, model_name: str, ctx: int,
-            server_alive: Callable[[], bool], energy_j: Callable[[], float], limit: int = LIMIT_TOKENS, deadline_s: float | None = None) -> Outcome:
-    """Run one puzzle to its end and say what it was."""
+            server_alive: Callable[[], bool], energy_j: Callable[[], float], tokens: int | None = None, deadline_s: float | None = None) -> Outcome:
+    """Run one puzzle to its end and say what it was. `tokens` is for less than the context has room for."""
+    tokens = tokens or limit(ctx)
     trial_dir = run_dir / "trials" / trial
     trial_dir.mkdir(parents=True)  # a second trial of the same name would read the first one's result
     least_thinking = effort.LEAST[catalog.load_config(model_name)[0].base]
     joules = energy_j()
     with AgentProxy(upstream, dialect, ctx, trial=trial, log=run_dir / "logs/requests.jsonl", replies=trial_dir / "replies.jsonl",
-                    total_tokens=limit, final_template=least_thinking) as agent:
+                    total_tokens=tokens, final_template=least_thinking) as agent:
         started = time.monotonic()
-        stuck = _run_inspect(task, trial_dir, agent.base_url, model_name, limit, deadline_s or DEADLINE_S)
+        stuck = _run_inspect(task, trial_dir, agent.base_url, model_name, tokens, deadline_s or DEADLINE_S)
         seconds = time.monotonic() - started
     joules = energy_j() - joules
     server_lost = agent.server_lost or not server_alive() or not answers(upstream, model_name)
     return _judge(None if stuck else _sample(trial_dir), agent, stuck=stuck, server_lost=server_lost, seconds=seconds, gpu_j=round(joules, 1))
 
 
-def _run_inspect(task: Task, trial_dir: Path, base_url: str, model_name: str, limit: int, deadline_s: float) -> bool:
+def _run_inspect(task: Task, trial_dir: Path, base_url: str, model_name: str, tokens: int, deadline_s: float) -> bool:
     """Whether it had to be stopped. Its exit code says nothing that its log doesn't."""
     argv = [
         str(_bin("inspect")), "eval", f"{CHECKOUT / 'bench/task/chess_puzzles/__init__.py'}@Chess Puzzles",
         "--model", f"openai-api/lab/{model_name}", "--sample-id", str(int(task.id.rpartition("-")[2])),
-        "-T", f"max_output_tokens={limit}", "-T", f"compaction_threshold_tokens={NEVER_SUMMARISE}",
+        "-T", f"max_output_tokens={tokens}", "-T", f"compaction_threshold_tokens={NEVER_SUMMARISE}",
         # Its client gives up on an answer after ten minutes by default, and then asks for the same one again.
         # Nor does it ask again after an error: a second answer to the same question would be a second try at the puzzle.
         "-M", f"client_timeout={DEADLINE_S:.0f}", "-M", "max_retries=0", "--max-retries", "0",

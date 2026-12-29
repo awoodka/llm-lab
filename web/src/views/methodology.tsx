@@ -72,9 +72,14 @@ export const Methodology = (props: Hardware) => (
     <ul>
       <li><strong>All 100 puzzles, one try each,</strong> through Epoch's own code. A move counts only if it is the puzzle's solution. No AI judges anything.</li>
       <li>
-        <strong>48,000 tokens for a puzzle,</strong> thinking included. A model that has used them up must name its move
-        at once. Epoch allows 1,000,000, which could take weeks on this card. The limit is what fits the smallest context
-        window of the three models, so that all of them get the same.
+        <strong>A model may think until its context window is full,</strong> less 4,000 tokens for the question and the
+        answer. Then it must name its move at once, with everything it has thought so far. Epoch allows 1,000,000
+        tokens, which could take weeks on this card.
+      </li>
+      <li>
+        <strong>The windows differ, and that counts.</strong> Each model has the window of its setup on this card, which
+        the benchmarks page lists under Settings. A model with a larger one can think for longer, so a lead can come from
+        the window as well as from better reasoning. As with speed in the coding tasks, that is on purpose.
       </li>
       <li>
         <strong>Thinking at the highest setting,</strong> as for coding. Only the forced move gets the least thinking a model

@@ -11,10 +11,9 @@ from lab.evals.records import Event, Graded, Plan, TryEnded, TryStarted
 
 #: 95% over the three pairs that three models make.
 CONFIDENCE = 0.983
-#: Above these a trial stops the queue. A score mostly made by the limit is not the model's, and a run this long is
-#: worth a second look.
-TRIAL_MAX_SHARE = 0.5
-TRIAL_MAX_HOURS = 48.0
+#: Above these a trial stops the queue. Errors are worth a look before they cost days, and so is a run this long.
+TRIAL_MAX_ERRORS = 0.5
+TRIAL_MAX_HOURS = 72.0
 
 
 def beats(a: Sequence[float], b: Sequence[float]) -> bool:
@@ -66,9 +65,8 @@ def trial_problems(position: Position) -> list[str]:
         attempts = {t.id: position.attempts[Step(1, ref), t.id] for t in position.trial_tasks}
         problems += [f"{ref} has no result for {task}" for task, a in attempts.items() if a.excluded]
         graded = [a.graded for a in attempts.values() if a.graded]
-        for what, n in (("used up the limit", sum(g.timed_out for g in graded)), ("ended in an error", sum(g.error_type is not None for g in graded))):
-            if graded and n / len(graded) > TRIAL_MAX_SHARE:
-                problems.append(f"{ref}: {n} of {len(graded)} {what}")
+        if graded and (n := sum(g.error_type is not None for g in graded)) / len(graded) > TRIAL_MAX_ERRORS:
+            problems.append(f"{ref}: {n} of {len(graded)} ended in an error")
     if (total := hours(position, left=False)) is not None and total > TRIAL_MAX_HOURS:
         problems.append(f"the whole run would take {total:.0f} hours, and the limit is {TRIAL_MAX_HOURS:.0f}")
     return problems

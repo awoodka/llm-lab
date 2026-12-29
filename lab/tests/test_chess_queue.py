@@ -32,11 +32,11 @@ def test_every_model_does_its_trial_first_and_then_the_rest_follow_without_anyon
     assert_over(world)
     assert world.said()[0] == "Chess puzzles 1/2 Qwen3.8 27B, 0 of 3" and all(len(line) <= 80 for line in world.said())
     raw = json.loads(next((world.root / "runs").glob("*a_c*/run.json")).read_text())["run"]
-    assert raw["tier"] == "chess-puzzles" and raw["raw"]["cap"] == {"cap_tokens": 48000, "final_tokens": 16000, "ctx": 4096}
+    assert raw["tier"] == "chess-puzzles" and raw["raw"]["cap"] == {"final_tokens": 3000, "prompt_tokens": 1000, "ctx": 4096}
 
 
 @pytest.mark.parametrize(("trouble", "says"), [
-    ("at-the-limit", "b/c: 2 of 2 used up the limit"), ("raise", "b/c has no result for puzzle-001"), ("takes-days", "the whole run would take")])
+    ("no-move", "b/c: 2 of 2 ended in an error"), ("raise", "b/c has no result for puzzle-001"), ("takes-days", "the whole run would take")])
 def test_a_trial_that_went_badly_stops_the_queue_until_someone_accepts_it(world, trouble, says):
     world.plan_chess(["a", "b"], puzzles=3, trial=2)
     world.behave(**{"b__puzzle-001": trouble, "b__puzzle-002": trouble})
@@ -57,9 +57,9 @@ def test_a_trial_that_went_badly_stops_the_queue_until_someone_accepts_it(world,
     assert_over(world)
 
 
-def test_half_the_trial_at_the_limit_is_still_fine(world):
+def test_running_out_of_context_is_a_result_and_no_reason_to_stop(world):
     world.plan_chess(["a"], puzzles=3, trial=2)
-    world.behave(**{"puzzle-001": "at-the-limit"})
+    world.behave(**{f"puzzle-{n:03}": "at-the-limit" for n in (1, 2, 3)})
     world.lab("evals", "run")
     assert_over(world)
 

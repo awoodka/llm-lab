@@ -6,7 +6,7 @@ export type Benchmark = {
   item: string;
   limit: string;
   /** What a model that hits the limit has run out of, and what happens to its try then. */
-  runsOut: { of: 'time' | 'tokens'; then: string };
+  runsOut: { of: 'time' | 'context'; then: string };
   /** Scores someone else measured on the same questions. They are never ranked with ours. */
   published?: Published;
 };
@@ -29,8 +29,8 @@ export type Published = {
 export const BENCHMARKS = new Map<string, Benchmark>([
   ['terminal-bench', { kind: 'Coding', name: 'Terminal-Bench 2.1', item: 'task', limit: '15 minute limit', runsOut: { of: 'time', then: 'solved anyway if the tests pass' } }],
   ['chess-puzzles', {
-    kind: 'Reasoning', name: 'Chess Puzzles', item: 'puzzle', limit: '48,000 token limit',
-    runsOut: { of: 'tokens', then: 'then it had to name a move' },
+    kind: 'Reasoning', name: 'Chess Puzzles', item: 'puzzle', limit: 'up to a full context window',
+    runsOut: { of: 'context', then: 'then it had to name a move' },
     published: {
       by: 'Epoch AI', url: 'https://epoch.ai/benchmarks/chess-puzzles', on: '2026-12-29',
       differs: 'The same puzzles, but with up to 1,000,000 tokens each',

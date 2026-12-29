@@ -308,7 +308,7 @@ def main() -> None:
             (world / "behaviour.json").unlink()
             return SetupFailed(cause="environment")
         hours = 3600 * 60 if how == "takes-days" else 60
-        return Graded(passed=how != "fail", timed_out=how == "at-the-limit", work_s=hours, grade_s=1, usage=Usage())
+        return Graded(passed=how not in ("fail", "no-move"), timed_out=how == "at-the-limit", error_type="NoMove" if how == "no-move" else None, work_s=hours, grade_s=1, usage=Usage())
 
     common.hardware_snapshot = lambda: HARDWARE
     hosted.check_power_limit = lambda: None

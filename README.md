@@ -267,11 +267,12 @@ uv run lab evals status                      # then report, finish and publish a
 
 - **The puzzles stay out of this repository,** which has no license to copy them. The queue checks that the checkout is at
   the pinned commit, and that the grader passes every known answer and no wrong one, before each model.
-- **A puzzle gets 48,000 tokens, over all replies.** Then the proxy lets one last request through, with 16,000 tokens and
-  the least thinking the model allows, that has to name a move. Together they just fit a 65,536-token context, so nothing is summarised.
+- **A model may think until its own context is full,** over all of a puzzle's replies, and nothing is summarised. The last
+  4,000 tokens are kept for the prompt and for one final request, with the least thinking the model allows, that has to
+  name a move.
 - **The first 10 puzzles of each model are a trial, and they count.** The queue ends there and gives chat back if a model
-  can't be cut off and then name a move, if a puzzle has no result, if over half of a model's puzzles ran into the limit,
-  or if the whole run would take over 48 hours. `lab evals reopen` accepts the trial as it is, and starting the service goes on.
+  can't be cut off and then name a move, if a puzzle has no result, if over half of a model's puzzles ended in an
+  error, or if the whole run would take over 72 hours. `lab evals reopen` accepts the trial as it is, and starting the service goes on.
 - **`lab evals` and `lab tbench` are two queues.** Each has its own plans (`state/evals`, `state/tbench`), service and
   installed copy. They share the GPU lock, so one waits for the other.
 

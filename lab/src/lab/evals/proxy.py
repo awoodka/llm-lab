@@ -31,8 +31,8 @@ from lab.evals.records import Usage
 
 #: How many tokens one answer may use. Fixed, to keep quality and speed apart: a faster config answers sooner, never longer.
 CAP_TOKENS = 32768
-#: For the answer a model must give when it has used up its try's total.
-FINAL_TOKENS = 16_000
+#: For the answer a model must give when it has used up its try's total. It took 30 to 510 tokens when it was tried.
+FINAL_TOKENS = 3_000
 #: Dropped along with the dialect's sampling fields. The proxy sets the answer's size itself, and a template argument
 #: can change how hard the model thinks.
 DROPPED_FIELDS = frozenset({"max_tokens", "max_completion_tokens", "n_predict", "min_tokens", "chat_template_kwargs"})

@@ -89,12 +89,12 @@ def serving(plays):
         model.http.server_close()
 
 
-def run(tmp_path, plays, *, alive=True, limit=LIMIT):
+def run(tmp_path, plays, *, alive=True, tokens=LIMIT):
     (tmp_path / "logs").mkdir(exist_ok=True)
     with serving(plays) as model:
         dialect = VllmDialect(REF, tmp_path, VllmParams(launcher="s.sh", launcher_commit="abc", ctx=65536, gpu_util=0.9))
         out = chess.run_try(PUZZLE, trial="t", run_dir=tmp_path, upstream=model.url, dialect=dialect, model_name=REF, ctx=65536,
-                            server_alive=lambda: alive, energy_j=lambda: 0.0, limit=limit)
+                            server_alive=lambda: alive, energy_j=lambda: 0.0, tokens=tokens)
     return out, model
 
 
@@ -114,6 +114,13 @@ def test_a_model_at_its_limit_keeps_its_thoughts_and_must_name_a_move(tmp_path):
     assert first["max_tokens"] == LIMIT and final["max_tokens"] == FINAL_TOKENS
     assert final["tool_choice"]["function"]["name"] == "submit_answer" and final["chat_template_kwargs"] == {"enable_thinking": False}
     assert any("hm hm" in (m.get("reasoning_content") or "") for m in final["messages"])
+
+
+def test_a_model_may_fill_its_own_context_and_still_has_room_for_its_move(tmp_path):
+    out, model = run(tmp_path, lambda body, n: move(RIGHT) if n else think(body["max_tokens"]), tokens=None)
+    first, final = model.asked
+    assert first["max_tokens"] == 65536 - 4000 and out.timed_out and out.passed
+    assert final["max_tokens"] == FINAL_TOKENS, "the thoughts and the prompt left enough"
 
 
 def test_the_limit_counts_every_reply_of_a_puzzle(tmp_path):
