@@ -236,8 +236,8 @@ export const Methodology = (props: Hardware) => (
     <p>
       A run is flagged as throttled if the GPU reports hardware slowdown, thermal slowdown or a hardware power brake at any
       point. Running into the card's configured power limit is expected and doesn't count. Throttled runs stay visible and
-      say so. A throttled chat benchmark never feeds the headline numbers. A benchmark run lasts for hours and can touch the
-      thermal limit for a moment, so it still counts, and its page says how much of the run was affected.
+      say so. A throttled chat benchmark never feeds the headline numbers. A benchmark run lasts for hours and can reach the
+      thermal limit, so it still counts, and its page says how much of the run was affected.
     </p>
 
     <h2>Reproducibility</h2>
